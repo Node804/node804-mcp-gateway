@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+/storage/
+/bin/
+/coverage.out
+/test-results.json
+/.spike/
