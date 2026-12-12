@@ -1,0 +1,4 @@
+# Keep LF everywhere so gofmt -l passes on Windows checkouts (including CI).
+* text=auto eol=lf
+*.png binary
+*.woff2 binary
