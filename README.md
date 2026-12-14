@@ -144,6 +144,29 @@ Setup installs Python 3.13 and dependencies under the ignored `.spike/`
 folder; it changes no global Python or Claude settings. Details:
 [docs/hpe-msa-spike.md](docs/hpe-msa-spike.md).
 
+### Freshservice with the Codex client
+
+The opt-in Windows integration uses Codex CLI 0.141.0 and
+`node804-freshservice-mcp==1.4.1`. Install that package in an isolated Python
+environment and set the two paths below to the native executables. For example,
+with the repository's test tools and the npm distribution of Codex:
+
+```powershell
+./.spike/tools/bin/uv.exe venv .spike/freshservice-venv --python 3.12
+./.spike/tools/bin/uv.exe pip install --python .spike/freshservice-venv/Scripts/python.exe node804-freshservice-mcp==1.4.1
+$env:MCP_GATEWAY_FRESHSERVICE_EXE = (Resolve-Path .spike/freshservice-venv/Scripts/node804-freshservice-mcp.exe).Path
+$env:MCP_GATEWAY_CODEX_EXE = (Get-ChildItem "$env:APPDATA/npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/*/bin/codex.exe").FullName
+$env:GOTOOLCHAIN = 'go1.27.5'
+go test -count=1 -v -run '^TestFreshserviceCodexClient$' ./internal/management
+```
+
+The test drives Codex's MCP tool-call RPC directly. Each subject gets a private
+Codex home, an ephemeral thread, a gateway bearer token and a synthetic API key.
+A TLS simulator checks the credentials sent by the installed Freshservice
+process. After Bob loses his tool grant, his next call must be refused by the
+gateway, the simulator must receive no corresponding request, and Alice's next
+call must still succeed.
+
 ## Checks
 
 ```powershell

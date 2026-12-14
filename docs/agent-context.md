@@ -9,10 +9,8 @@ Read AGENTS.md and verify the working tree before resuming implementation.
 
 - Repository: `C:/Users/Michael/Repos/Node804/mcp-gateway`.
 - Branch: `feature/gateway-connection`.
-- HEAD: `aad2888492186cc552d46748c33f0b17d1813977` (LF normalization), following
-  `6a46df5` (management UI, gateway spike and CI).
-- Gateway connection is implemented in tracked dirty files plus untracked
-  implementation/tests/spec/ADR; it is not committed in this snapshot.
+- Gateway checkpoint: `89f0af4`, including the management UI, generic installed
+  stdio execution and the gateway review fixes.
 - Laravel Go is accepted under [ADR 0001](decisions/0001-use-laravel-go.md).
   The one-process/two-listener, store-backed gateway design is recorded as
   accepted under [ADR 0002](decisions/0002-gateway-reads-management-store.md).
@@ -20,7 +18,9 @@ Read AGENTS.md and verify the working tree before resuming implementation.
   from the earlier Codex chat.
 - Michael authorized general installed stdio support after the gateway review fixes.
   See [installed stdio servers](specs/installed-stdio.md) for the current contract.
-  The implementation is in the working tree.
+  The follow-up Freshservice integration uses the installed Codex client and
+  verifies distinct API keys and live tool-grant revocation against loopback HTTPS.
+  See [the test instructions](../README.md#freshservice-with-the-codex-client).
 
 ## Current implementation — do not restart earlier work
 
