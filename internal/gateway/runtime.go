@@ -38,6 +38,7 @@ func withUpstream[T any](ctx context.Context, g *Gateway, snap Snapshot, p Princ
 		}
 		return zero, "upstream error", errors.New("upstream call failed or timed out")
 	}
+	// #nosec G204 -- reg.Command and reg.Args are explicitly administrator-approved, never a shell.
 	cmd := exec.CommandContext(ctx, reg.Command, reg.Args...)
 	// Explicit environment: never os.Environ(). Keys are not command arguments.
 	cmd.Env = child.env

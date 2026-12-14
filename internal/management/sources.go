@@ -165,6 +165,7 @@ func parseSource(form url.Values) (source, error) {
 		if !filepath.IsAbs(s.Entrypoint) {
 			return bad("Use the absolute path to a local executable.")
 		}
+		// #nosec G703 -- local executable path is validated absolute above.
 		info, err := os.Stat(s.Entrypoint)
 		if err != nil || !info.Mode().IsRegular() {
 			return bad("The local executable must be an existing file.")

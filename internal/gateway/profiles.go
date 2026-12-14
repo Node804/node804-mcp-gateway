@@ -164,11 +164,13 @@ func prepareChild(reg Registration, c Configuration) (childConfig, error) {
 		"MSA_MODE=read", "MSA_TLS_VERIFY=true", "MSA_API_TIMEOUT=3", "MSA_ARRAYS_CONFIG="+configPath,
 		"MSA_USERNAME="+f["MSA_USERNAME"], "MSA_PASSWORD="+f["MSA_PASSWORD"])
 	if ca := f["MSA_TLS_CA"]; ca != "" {
+		// #nosec G304 -- ca is an administrator-configured absolute regular file path.
 		data, err := os.ReadFile(ca)
 		if err != nil {
 			return child, err
 		}
 		path := filepath.Join(child.dir, "ca.pem")
+		// #nosec G703 -- path joins a fresh MkdirTemp directory with constant "ca.pem".
 		if err := os.WriteFile(path, data, 0600); err != nil {
 			return child, err
 		}

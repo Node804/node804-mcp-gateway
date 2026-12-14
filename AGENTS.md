@@ -22,11 +22,13 @@ go run ./cmd/spike                                         # original gateway sp
 ./scripts/prepare-msa.ps1; ./scripts/check-msa.ps1         # real HPE MSA server against a loopback simulator (Windows)
 ```
 
-The check reports without rewriting files: `gofmt -l`, `go mod verify`,
-`go vet`, every test with `-v`, then `govulncheck`. A non-zero exit is a
-failure. `TestRealHPEMSAIntegration` skips unless `check-msa.ps1` sets
-`MCP_GATEWAY_MSA_PYTHON`; say so when reporting results. To fix formatting,
-run `gofmt -w` on only the files you changed.
+The check reports without rewriting files: `gofmt -l`, instruction line-budgets
+and links, `go mod verify`, `go vet`, `staticcheck`, maintainability limits
+([docs/maintainability.md](docs/maintainability.md)), secret scan, `gosec`,
+`govulncheck`, then all tests (`-count=1 -json`, printing discovery/skip counts).
+A non-zero exit is a failure. `TestRealHPEMSAIntegration` skips unless
+`check-msa.ps1` sets `MCP_GATEWAY_MSA_PYTHON`; say so when reporting results.
+To fix formatting, run `gofmt -w` on only the files you changed.
 
 CI (`.github/workflows/check.yml`) runs `scripts/check.sh` on Linux and
 `scripts/check.ps1` on Windows for every push and pull request, with

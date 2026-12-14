@@ -63,6 +63,7 @@ func (a *App) newSession(w http.ResponseWriter, admin bool) (session, bool) {
 	value := randomValue()
 	s := session{csrf: randomValue(), admin: admin, expires: time.Now().Add(time.Hour)}
 	a.auth.sessions[sha256.Sum256([]byte(value))] = s
+	// #nosec G124 -- SecureCookies is false only on loopback HTTP development listeners.
 	http.SetCookie(w, &http.Cookie{Name: "gateway_session", Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: a.secureCookies, MaxAge: 3600})
 	return s, true
 }
