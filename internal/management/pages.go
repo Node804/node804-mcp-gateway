@@ -17,6 +17,10 @@ type serverView struct {
 	IsMSA                                          bool
 	ProfileLabel, SourceKind, LaunchPlan, ArgsJSON string
 	Source                                         source
+	State, StateWord, ApprovalCommand              string
+	Missing                                        []string
+	Runnable                                       bool
+	LocalExecutable                                bool
 }
 type configurationView struct {
 	Owner, ArrayName, Host, Username, CA   string
@@ -40,6 +44,10 @@ type pageData struct {
 	ServerCount, CredentialCount, EnabledTools      int
 	Catalog                                         []catalogEntry
 	ToolRolesJSON                                   string
+	Calls                                           []callEvent
+	Tokens                                          []tokenView
+	Roles                                           []string
+	IssuedToken, IssuedSubject, MCPAddress          string
 }
 
 func view(rec record) serverView {
@@ -48,6 +56,7 @@ func view(rec record) serverView {
 	v.IsMSA = rec.isMSA()
 	v.Source = rec.Source
 	v.SourceKind = rec.Source.Kind
+	v.LocalExecutable = rec.Source.localExecutable()
 	if v.SourceKind == "" {
 		v.SourceKind = "local"
 		v.Source.Entrypoint = rec.Python
@@ -69,6 +78,12 @@ func view(rec record) serverView {
 	}
 	if v.CredentialCount > 0 {
 		v.Status = "Configuration saved"
+	}
+	v.State, v.Missing = rec.state()
+	v.StateWord = stateWords[v.State]
+	v.Runnable = rec.runnable()
+	if v.Runnable {
+		v.ApprovalCommand = approvalCommand(rec)
 	}
 	for _, roles := range rec.Tools {
 		if len(roles) > 0 {
@@ -146,7 +161,7 @@ func (a *App) detail(w http.ResponseWriter, r *http.Request, message string, sta
 		owner = "global"
 	}
 	data := pageData{Page: "detail", Title: rec.Name, Server: view(rec), Error: message, Tab: r.URL.Query().Get("tab")}
-	data.Subtitle = data.Server.ProfileLabel + " · Saved registration"
+	data.Subtitle = data.Server.ProfileLabel + " · " + data.Server.StateWord
 	if data.Tab != "configuration" && data.Tab != "access" {
 		data.Tab = "settings"
 	}

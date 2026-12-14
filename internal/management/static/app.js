@@ -24,7 +24,8 @@
     const preset = form.querySelector('[data-catalog-select]');
     function sections() {
       form.querySelectorAll('[data-source-section]').forEach(section => {
-        const shown = section.dataset.sourceSection.split(' ').includes(kind.value);
+        const fixedArgs = kind.value === 'local' && !!form.elements.local_profile.value;
+        const shown = section.dataset.sourceSection.split(' ').includes(kind.value) && !(fixedArgs && section.classList.contains('advanced'));
         section.hidden = !shown;
         section.querySelectorAll('input,select,textarea').forEach(input => {
           input.disabled = !shown;
@@ -40,6 +41,7 @@
         if (force || !input.value) input.value = value;
       }
     }
+    form.elements.local_profile.addEventListener('change', sections);
     let previous = kind.value;
     kind.addEventListener('change', () => {
       if (previous === 'catalog' && kind.value !== 'catalog') {

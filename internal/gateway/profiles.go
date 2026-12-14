@@ -13,6 +13,8 @@ import (
 
 type Profile string
 
+const Installed Profile = "installed-stdio"
+
 const HPEMSA Profile = "node804-hpe-msa"
 
 // HPEMSARegistration is deliberately limited to three read/diagnostic tools.
@@ -25,7 +27,7 @@ func HPEMSARegistration(python string, mode Mode) Registration {
 }
 
 func validateProfile(reg Registration) error {
-	if reg.Profile != "" && reg.Profile != HPEMSA {
+	if reg.Profile != "" && reg.Profile != HPEMSA && reg.Profile != Installed {
 		return errors.New("unknown server profile")
 	}
 	if len(reg.GlobalFields) > 0 && (reg.Profile != HPEMSA || reg.Mode != PerUser) {
@@ -45,19 +47,28 @@ func validateProfile(reg Registration) error {
 	return nil
 }
 
-func (g *Gateway) resolveConfiguration(server string, reg Registration, subject string) (Configuration, error) {
+func resolveConfiguration(snap Snapshot, subject string) (Configuration, error) {
+	reg := snap.Registration
 	owner := subject
 	if reg.Mode == Global {
 		owner = "global"
 	}
-	c, err := g.store.Get(server, owner)
+	c, err := snap.Configuration(owner)
 	if err != nil {
 		return Configuration{}, err
+	}
+	// Never write into the source's copy.
+	if c.Fields != nil {
+		fields := make(map[string]string, len(c.Fields))
+		for k, v := range c.Fields {
+			fields[k] = v
+		}
+		c.Fields = fields
 	}
 	if len(reg.GlobalFields) == 0 {
 		return c, nil
 	}
-	shared, err := g.store.Get(server, "global")
+	shared, err := snap.Configuration("global")
 	if err != nil {
 		return Configuration{}, err
 	}
@@ -93,6 +104,18 @@ func prepareChild(reg Registration, c Configuration) (childConfig, error) {
 	child := childConfig{env: append([]string{}, reg.Environment...)}
 	if runtime.GOOS == "windows" {
 		child.env = append(child.env, "SystemRoot="+os.Getenv("SystemRoot"))
+	}
+	if reg.Profile == Installed {
+		dir, err := os.MkdirTemp("", "mcp-gateway-stdio-")
+		if err != nil {
+			return child, err
+		}
+		child.dir = dir
+		for k, v := range c.Fields {
+			child.env = append(child.env, k+"="+v)
+		}
+		child.secrets = c.SecretValues
+		return child, nil
 	}
 	if reg.Profile == "" {
 		if c.APIKey == "" || c.Zone == "" {

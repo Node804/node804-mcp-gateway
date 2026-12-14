@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/Node804/mcp-gateway/internal/gateway"
@@ -20,9 +21,15 @@ type record struct {
 	Tools                 map[string][]string
 	Configurations        map[string]gateway.Configuration
 	GenericConfigurations map[string]environmentConfiguration
-	Updated               time.Time
+	// Approved is the exact command an administrator enabled, for ApprovedMode.
+	// A different command or mode is not covered by the approval.
+	Approved     []string
+	ApprovedMode gateway.Mode
+	Enabled      bool
+	Updated      time.Time
 }
 type event struct{ Actor, Action, Server, Time string }
+type callEvent struct{ Subject, Server, Tool, Decision, Outcome, Time string }
 type repository struct {
 	db     *sql.DB
 	cipher *crypt.Encrypter
@@ -45,7 +52,8 @@ func openRepository(path, key string) (*repository, error) {
 	if _, err := db.Exec(`PRAGMA busy_timeout=5000;
 		CREATE TABLE IF NOT EXISTS management_meta (id INTEGER PRIMARY KEY CHECK(id=1), verifier TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS managed_servers (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-		CREATE TABLE IF NOT EXISTS management_events (id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, server TEXT NOT NULL, at TEXT NOT NULL);`); err != nil {
+		CREATE TABLE IF NOT EXISTS management_events (id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, server TEXT NOT NULL, at TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS mcp_calls (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, server TEXT NOT NULL, tool TEXT NOT NULL, decision TEXT NOT NULL, outcome TEXT NOT NULL, at TEXT NOT NULL);`); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -124,8 +132,16 @@ func (r *repository) save(rec record, action string, mutate func(*record) error)
 		if err != nil {
 			return err
 		}
+		previousCommand, previousMode := rec.command(), rec.Mode
+		previousMSA := rec.isMSA()
+		previousRunnable := rec.runnable()
 		if err := mutate(&rec); err != nil {
 			return err
+		}
+		if !slices.Equal(previousCommand, rec.command()) || previousMode != rec.Mode || previousRunnable != rec.runnable() || previousMSA != rec.isMSA() {
+			// Withdrawal is durable, not a comparison against dormant approval.
+			// Restoring an old command must still require a new explicit Enable.
+			rec.Approved, rec.ApprovedMode, rec.Enabled = nil, "", false
 		}
 	}
 	rec.Updated = time.Now().UTC()
@@ -159,6 +175,34 @@ func (r *repository) events() ([]event, error) {
 			return nil, err
 		}
 		all = append(all, e)
+	}
+	return all, rows.Err()
+}
+
+// note records an administrator action that changes no server record.
+func (r *repository) note(action, server string) error {
+	_, err := r.db.Exec("INSERT INTO management_events(actor,action,server,at) VALUES(?,?,?,?)", "local-admin", action, server, time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+// recordCall stores one MCP call's audit fields; the gateway passes no
+// arguments, results, tokens or configuration values.
+func (r *repository) recordCall(c gateway.CallRecord) {
+	_, _ = r.db.Exec("INSERT INTO mcp_calls(subject,server,tool,decision,outcome,at) VALUES(?,?,?,?,?,?)", c.Subject, c.Server, c.Tool, c.Decision, c.Outcome, time.Now().UTC().Format(time.RFC3339))
+}
+func (r *repository) calls() ([]callEvent, error) {
+	rows, err := r.db.Query("SELECT subject,server,tool,decision,outcome,at FROM mcp_calls ORDER BY id DESC LIMIT 100")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []callEvent
+	for rows.Next() {
+		var c callEvent
+		if err := rows.Scan(&c.Subject, &c.Server, &c.Tool, &c.Decision, &c.Outcome, &c.Time); err != nil {
+			return nil, err
+		}
+		all = append(all, c)
 	}
 	return all, rows.Err()
 }

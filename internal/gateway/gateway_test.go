@@ -304,3 +304,32 @@ func TestCrossOriginRequestIsRefusedBeforeExecution(t *testing.T) {
 		t.Fatal("cross-origin request started upstream")
 	}
 }
+
+// Tool lists are filtered per caller, so they must never be marked shareable.
+func TestToolListIsPrivateAndNotCached(t *testing.T) {
+	f := setup(t)
+	req, _ := http.NewRequest(http.MethodPost, f.server.URL+"/mcp/personal", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+	req.Header.Set("Authorization", "Bearer "+f.alice)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var body struct {
+		Result struct {
+			TTLMs      int    `json:"ttlMs"`
+			CacheScope string `json:"cacheScope"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil || res.StatusCode != 200 {
+		t.Fatalf("tools/list: status %d, %v", res.StatusCode, err)
+	}
+	if body.Result.CacheScope != "private" || body.Result.TTLMs != 0 {
+		t.Fatalf("tools/list cache scope %q ttl %d, want private and 0", body.Result.CacheScope, body.Result.TTLMs)
+	}
+	if res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("MCP response is missing Cache-Control: no-store")
+	}
+}

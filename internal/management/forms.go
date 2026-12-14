@@ -39,11 +39,11 @@ func validateNameMode(name, mode string) error {
 }
 func validateExecutable(python string) error {
 	if !filepath.IsAbs(python) {
-		return errors.New("Use the absolute path to a Python executable.")
+		return errors.New("Use the absolute path to a local executable.")
 	}
 	stat, err := os.Stat(python)
 	if err != nil || !stat.Mode().IsRegular() {
-		return errors.New("The Python executable must be an existing file.")
+		return errors.New("The local executable must be an existing file.")
 	}
 	return nil
 }
@@ -57,7 +57,7 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 	if !rec.isMSA() {
 		rec.Tools = map[string][]string{}
 	}
-	if rec.Source.Kind != "" && rec.Source.Kind != "local" {
+	if !rec.Source.localExecutable() {
 		rec.Python = ""
 	}
 	if !identifier.MatchString(rec.ID) {
@@ -95,12 +95,12 @@ func (a *App) saveSettings(w http.ResponseWriter, r *http.Request) {
 					return errors.New("Register a separate server to change the configuration profile after settings have been saved.")
 				}
 				rec.Source = updatedSource
-				if updatedSource.Kind != "local" && updatedSource.Kind != "" {
+				if !updatedSource.localExecutable() {
 					python = ""
 				} else {
 					python = updatedSource.Entrypoint
 				}
-			} else if rec.Source.Kind == "" {
+			} else if rec.Source.localExecutable() {
 				if err := validateExecutable(python); err != nil {
 					return err
 				}

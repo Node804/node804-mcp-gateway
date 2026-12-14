@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/Node804/mcp-gateway/internal/gateway"
 )
 
 // Catalog is a reviewed offline snapshot, not a runtime registry lookup.
@@ -25,6 +28,12 @@ var catalog = []catalogEntry{
 type source struct {
 	Kind, Package, Version, URL, Ref, Entrypoint, CatalogID string
 	Arguments                                               []string
+}
+
+const installedMSASource = "hpe-msa-local"
+
+func (s source) localExecutable() bool {
+	return s.Kind == "" || s.Kind == "local" || s.Kind == installedMSASource
 }
 
 func (rec record) isMSA() bool { return rec.Source.Kind == "" || rec.Source.CatalogID == "hpe-msa" }
@@ -46,6 +55,12 @@ var imageRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$`)
 func parseSource(form url.Values) (source, error) {
 	s := source{Kind: form.Get("source_kind"), Package: strings.TrimSpace(form.Get("source_package")), Version: strings.TrimSpace(form.Get("source_version")), URL: strings.TrimSpace(form.Get("source_url")), Ref: strings.TrimSpace(form.Get("source_ref")), Entrypoint: strings.TrimSpace(form.Get("source_entrypoint")), CatalogID: form.Get("catalog_id")}
 	bad := func(message string) (source, error) { return source{}, errors.New(message) }
+	if preset := form.Get("local_profile"); s.Kind == "local" && preset != "" {
+		if preset != installedMSASource {
+			return bad("Unknown configuration preset.")
+		}
+		s.Kind = installedMSASource
+	}
 	if raw := strings.TrimSpace(form.Get("source_args")); raw != "" {
 		if json.Unmarshal([]byte(raw), &s.Arguments) != nil || s.Arguments == nil || len(s.Arguments) > 64 {
 			return bad("Arguments must be a JSON array of strings, with at most 64 entries.")
@@ -140,7 +155,7 @@ func parseSource(form url.Values) (source, error) {
 		if !imageRef.MatchString(s.Package) {
 			return bad("Enter a Docker image reference, preferably pinned to a digest.")
 		}
-	case "local", "":
+	case installedMSASource, "local", "":
 		s.Entrypoint = strings.TrimSpace(form.Get("python"))
 		s.CatalogID = ""
 		s.Package = ""
@@ -153,6 +168,15 @@ func parseSource(form url.Values) (source, error) {
 		info, err := os.Stat(s.Entrypoint)
 		if err != nil || !info.Mode().IsRegular() {
 			return bad("The local executable must be an existing file.")
+		}
+		if s.Kind == installedMSASource {
+			// This source identifies an already installed first-party profile;
+			// it cannot replace the isolated module launch with caller arguments.
+			args := gateway.HPEMSARegistration(s.Entrypoint, gateway.PerUser).Args
+			if len(s.Arguments) > 0 && !slices.Equal(s.Arguments, args) {
+				return bad("Installed HPE MSA uses the fixed -I -m hpe_msa_mcp arguments. Custom arguments are not supported.")
+			}
+			s.CatalogID, s.Arguments = "hpe-msa", args
 		}
 	default:
 		return bad("Choose a supported registration source.")

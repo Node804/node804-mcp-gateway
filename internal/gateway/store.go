@@ -11,9 +11,10 @@ import (
 
 // Configuration is the deliberately small fixture configuration contract.
 type Configuration struct {
-	APIKey string
-	Zone   string
-	Fields map[string]string
+	SecretValues []string `json:"-"`
+	APIKey       string
+	Zone         string
+	Fields       map[string]string
 }
 type envelope struct {
 	Server        string

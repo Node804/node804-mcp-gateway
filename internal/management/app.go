@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/Node804/mcp-gateway/internal/gateway"
 	"go.laravel.com/hash"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -21,6 +23,8 @@ var assets embed.FS
 type Options struct {
 	DatabasePath, EncryptionKey, AdminPassword string
 	SecureCookies                              bool
+	// MCPAddress is shown on the tokens page as the agent endpoint base.
+	MCPAddress string
 }
 type App struct {
 	repo          *repository
@@ -28,6 +32,9 @@ type App struct {
 	templates     *template.Template
 	handler       http.Handler
 	secureCookies bool
+	tokens        *gateway.TokenStore
+	mcp           *gateway.Gateway
+	mcpAddress    string
 }
 type sessionContextKey struct{}
 
@@ -51,10 +58,19 @@ func New(o Options) (*App, error) {
 		_ = repo.db.Close()
 		return nil, err
 	}
-	a := &App{repo: repo, templates: templates, secureCookies: o.SecureCookies,
+	tokens := gateway.NewTokenStore()
+	runtime, err := gateway.New(gateway.Options{Source: storeSource{repo}, Tokens: tokens, Audit: repo.recordCall, Timeout: 30 * time.Second})
+	if err != nil {
+		_ = repo.db.Close()
+		return nil, err
+	}
+	if o.MCPAddress == "" {
+		o.MCPAddress = "127.0.0.1:8081"
+	}
+	a := &App{repo: repo, templates: templates, secureCookies: o.SecureCookies, tokens: tokens, mcp: runtime, mcpAddress: o.MCPAddress,
 		auth: authentication{password: password, sessions: map[[32]byte]session{}, failures: map[string]failures{}}}
 	router := routing.New()
-	for _, pattern := range []string{"GET /", "GET /login", "POST /login", "POST /logout", "GET /servers", "GET /servers/new", "POST /servers", "GET /servers/{id}", "POST /servers/{id}/settings", "POST /servers/{id}/configuration", "POST /servers/{id}/tools", "GET /activity"} {
+	for _, pattern := range []string{"GET /", "GET /login", "POST /login", "POST /logout", "GET /servers", "GET /servers/new", "POST /servers", "GET /servers/{id}", "POST /servers/{id}/settings", "POST /servers/{id}/configuration", "POST /servers/{id}/tools", "POST /servers/{id}/discover", "POST /servers/{id}/enable", "POST /servers/{id}/disable", "GET /activity", "GET /tokens", "POST /tokens", "POST /tokens/{id}/revoke"} {
 		router.Handle(pattern, http.HandlerFunc(a.dispatch))
 	}
 	for path, contentType := range map[string]string{"app.css": "text/css; charset=utf-8", "brand.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8", "node804-logo.png": "image/png",
@@ -78,6 +94,19 @@ func New(o Options) (*App, error) {
 	return a, nil
 }
 func (a *App) Close() error { return a.repo.db.Close() }
+
+// MCP serves /mcp/{server-id} for the separate loopback MCP listener. It
+// accepts bearer tokens only; the UI session cookie is never identity there.
+// Only /mcp/ paths are served there.
+func (a *App) MCP() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/mcp/") {
+			http.NotFound(w, r)
+			return
+		}
+		a.mcp.ServeHTTP(w, r)
+	})
+}
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -120,8 +149,18 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/login", 303)
 		case r.URL.Path == "/servers":
 			a.create(w, r)
+		case r.URL.Path == "/tokens":
+			a.issueToken(w, r)
+		case strings.HasPrefix(r.URL.Path, "/tokens/") && strings.HasSuffix(r.URL.Path, "/revoke"):
+			a.revokeToken(w, r)
+		case strings.HasSuffix(r.URL.Path, "/enable"):
+			a.enable(w, r)
+		case strings.HasSuffix(r.URL.Path, "/disable"):
+			a.disable(w, r)
 		case strings.HasSuffix(r.URL.Path, "/configuration"):
 			a.saveConfiguration(w, r)
+		case strings.HasSuffix(r.URL.Path, "/discover"):
+			a.discover(w, r)
 		case strings.HasSuffix(r.URL.Path, "/tools"):
 			a.saveTools(w, r)
 		case strings.HasSuffix(r.URL.Path, "/settings"):
@@ -139,8 +178,9 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	case "/", "/servers":
 		a.overview(w, r)
 	case "/servers/new":
-		v := serverView{Mode: "per-user", SourceKind: "catalog", Source: source{Kind: "catalog", CatalogID: "hpe-msa"}}
+		v := serverView{Mode: "per-user", SourceKind: "local", Source: source{Kind: "local"}}
 		if c, ok := findCatalog(r.URL.Query().Get("catalog")); ok {
+			v.SourceKind, v.Source.Kind = "catalog", "catalog"
 			v.Name = c.Name
 			v.ID = c.Package
 			v.Source.CatalogID = c.ID
@@ -153,7 +193,14 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 			a.failure(w, r)
 			return
 		}
-		a.render(w, r, pageData{Page: "activity", Title: "Activity", Subtitle: "A record of configuration and access changes.", Events: events}, 200)
+		calls, err := a.repo.calls()
+		if err != nil {
+			a.failure(w, r)
+			return
+		}
+		a.render(w, r, pageData{Page: "activity", Title: "Activity", Subtitle: "A record of configuration, access changes and agent tool calls.", Events: events, Calls: calls}, 200)
+	case "/tokens":
+		a.tokensPage(w, r, pageData{}, 200)
 	default:
 		a.detail(w, r, "", 200)
 	}

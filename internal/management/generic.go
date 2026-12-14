@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Node804/mcp-gateway/internal/gateway"
@@ -13,6 +14,7 @@ import (
 
 type environmentConfiguration struct{ Values, Secrets map[string]string }
 
+var genericToolName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`)
 var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
 func environmentJSON(raw string) (map[string]string, error) {
@@ -104,6 +106,55 @@ func (a *App) saveGenericConfiguration(w http.ResponseWriter, r *http.Request) {
 	}
 	redirectSaved(w, r, configLocation(id, owner))
 }
+
+// discover imports names with no roles. Recheck the approved command in the save
+// transaction because the administrator may have edited it during discovery.
+func (a *App) discover(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, err := a.repo.get(id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	owner := strings.TrimSpace(r.PostFormValue("owner"))
+	if rec.Mode == gateway.Global {
+		owner = "global"
+	}
+	state, _ := rec.state()
+	if state != stateEnabled || rec.Source.Kind != "local" || !ownerID.MatchString(owner) || (rec.Mode == gateway.PerUser && strings.EqualFold(owner, "global")) {
+		http.Error(w, "Enable the server and select a configuration owner.", 422)
+		return
+	}
+	snap := installedSnapshot(rec)
+	names, err := a.mcp.DiscoverInstalled(r.Context(), snap, owner)
+	if err == nil {
+		err = a.repo.save(record{ID: id}, "Tool names discovered", func(current *record) error {
+			state, _ := current.state()
+			if state != stateEnabled || current.Source.Kind != "local" || current.Mode != rec.Mode || !slices.Equal(current.command(), rec.command()) {
+				return errors.New("Server approval changed.")
+			}
+			if current.Tools == nil {
+				current.Tools = map[string][]string{}
+			}
+			for _, name := range names {
+				if _, ok := current.Tools[name]; !ok {
+					current.Tools[name] = []string{}
+				}
+			}
+			if len(current.Tools) > 100 {
+				return errors.New("Tool catalog exceeds 100 entries.")
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		r.URL.RawQuery = "tab=access"
+		a.detail(w, r, "Tool discovery failed. Check the approved command and configuration.", 422)
+		return
+	}
+	redirectSaved(w, r, "/servers/"+id+"?tab=access")
+}
+
 func (a *App) saveGenericTools(w http.ResponseWriter, r *http.Request) {
 	var grants map[string][]string
 	err := json.Unmarshal([]byte(r.PostFormValue("tool_roles")), &grants)
@@ -111,7 +162,7 @@ func (a *App) saveGenericTools(w http.ResponseWriter, r *http.Request) {
 		err = errors.New("Use a JSON object mapping tool names to arrays of role names (up to 100 tools).")
 	} else {
 		for tool, roles := range grants {
-			if !ownerID.MatchString(tool) || len(roles) > 50 {
+			if !genericToolName.MatchString(tool) || len(roles) > 50 {
 				err = errors.New("Use valid tool and role names, with up to 50 roles per tool.")
 				break
 			}
