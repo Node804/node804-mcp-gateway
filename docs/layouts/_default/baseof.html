@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ if .IsHome }}{{ .Site.Title }}{{ else }}{{ .Title }} · {{ .Site.Title }}{{ end }}</title>
+  <meta name="description" content="{{ with .Description }}{{ . }}{{ else }}{{ .Site.Params.description }}{{ end }}">
+  <link rel="icon" type="image/png" href="/images/node804-logo.png">
+  <link rel="stylesheet" href="/css/docs.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="{{ "/" | relURL }}">
+      <img src="/images/node804-logo.png" alt="NODE804">
+      <span>MCP Gateway<small>USER MANUAL</small></span>
+    </a>
+    <nav class="top-links" aria-label="External links">
+      <a href="{{ .Site.Params.githubRepo }}" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="{{ .Site.Params.registryRepo }}" target="_blank" rel="noopener noreferrer">Server Registry</a>
+    </nav>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="Documentation navigation">
+      {{ partial "nav.html" . }}
+    </aside>
+    <main class="content">
+      {{ block "main" . }}{{ end }}
+      <footer class="page-footer">
+        <span>NODE804 MCP Gateway</span>
+        <span>On-premises stdio MCP management &amp; OAuth 2.1</span>
+      </footer>
+    </main>
+    {{ if .TableOfContents }}
+    <aside class="toc" aria-label="On this page">
+      <strong>On this page</strong>
+      {{ .TableOfContents }}
+    </aside>
+    {{ end }}
+  </div>
+</body>
+</html>

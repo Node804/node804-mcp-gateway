@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"net"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +18,8 @@ import (
 type session struct {
 	csrf    string
 	admin   bool
+	subject string
+	roles   []string
 	expires time.Time
 }
 type failures struct {
@@ -50,6 +54,10 @@ func (a *App) current(r *http.Request) (session, bool) {
 	return s, true
 }
 func (a *App) newSession(w http.ResponseWriter, admin bool) (session, bool) {
+	return a.newUserSession(w, admin, "", nil)
+}
+
+func (a *App) newUserSession(w http.ResponseWriter, admin bool, subject string, roles []string) (session, bool) {
 	a.auth.mu.Lock()
 	defer a.auth.mu.Unlock()
 	for key, s := range a.auth.sessions {
@@ -61,8 +69,9 @@ func (a *App) newSession(w http.ResponseWriter, admin bool) (session, bool) {
 		return session{}, false
 	}
 	value := randomValue()
-	s := session{csrf: randomValue(), admin: admin, expires: time.Now().Add(time.Hour)}
+	s := session{csrf: randomValue(), admin: admin, subject: subject, roles: slices.Clone(roles), expires: time.Now().Add(time.Hour)}
 	a.auth.sessions[sha256.Sum256([]byte(value))] = s
+	// #nosec G124 -- SecureCookies is false only on loopback HTTP development listeners.
 	http.SetCookie(w, &http.Cookie{Name: "gateway_session", Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: a.secureCookies, MaxAge: 3600})
 	return s, true
 }
@@ -110,7 +119,28 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, s session) {
 		a.render(w, r, pageData{Page: "login", Title: "Sign in", Error: "Too many sign-in attempts. Try again in 15 minutes."}, 429)
 		return
 	}
+	username := strings.TrimSpace(r.PostFormValue("username"))
 	password := r.PostFormValue("password")
+	if username != "" {
+		u, ok, err := a.repo.getUser(username)
+		if err != nil || !ok || u.PasswordHash == "" || len(password) > 72 || !hash.Check(password, u.PasswordHash) {
+			a.failedLogin(r)
+			a.render(w, r, pageData{Page: "login", Title: "Sign in", Error: "Invalid username or password."}, 401)
+			return
+		}
+		a.revoke(r)
+		a.repo.recordUserLogin(u.Subject)
+		if _, ok := a.newUserSession(w, u.GatewayAdmin, u.Subject, u.Roles); !ok {
+			http.Error(w, "Session capacity reached", 503)
+			return
+		}
+		target := "/my"
+		if u.GatewayAdmin {
+			target = "/"
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+		return
+	}
 	if len(password) > 72 || !hash.Check(password, a.auth.password) {
 		a.failedLogin(r)
 		a.render(w, r, pageData{Page: "login", Title: "Sign in", Error: "The administrator password is incorrect."}, 401)

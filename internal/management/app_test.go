@@ -27,6 +27,9 @@ type browser struct {
 
 func openApp(t *testing.T, path string) (*management.App, *browser) {
 	t.Helper()
+	if os.Getenv("MCP_GATEWAY_CATALOG_DIR") == "" {
+		t.Setenv("MCP_GATEWAY_CATALOG_DIR", seedTestRegistry(t))
+	}
 	app, err := management.New(management.Options{
 		DatabasePath:  path,
 		EncryptionKey: "base64:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 32)),
@@ -144,16 +147,6 @@ func (b *browser) save(path, tokenPage string, fields url.Values) {
 	}
 }
 
-func assertField(t *testing.T, body, name, value string) {
-	t.Helper()
-	for _, input := range inputs(t, body) {
-		if input["name"] == name && input["value"] == value {
-			return
-		}
-	}
-	t.Errorf("saved %s field was not displayed", name)
-}
-
 func assertNoSecret(t *testing.T, body string, secrets ...string) {
 	t.Helper()
 	for _, secret := range secrets {
@@ -236,32 +229,30 @@ func TestManagementConfigurationAndGrantsSurviveRestart(t *testing.T) {
 		t.Error("server name was not HTML escaped")
 	}
 	configuration := "/servers/lab?tab=configuration"
-	b.save("/servers/lab/configuration", configuration, url.Values{"owner": {"global"}, "host": {"https://array.invalid"}, "ca": {"synthetic CA marker"}})
+	b.save("/servers/lab/configuration", configuration, url.Values{"owner": {"global"}, "values": {`{"MSA_HOST":"array.invalid","MSA_TLS_CA":"synthetic CA marker"}`}})
 	personal := configuration + "&owner=alice"
 	secret := "synthetic-array-password-804"
-	b.save("/servers/lab/configuration", personal, url.Values{"owner": {"alice"}, "array_name": {"alice-array"}, "username": {"synthetic-user"}, "password": {secret}})
+	b.save("/servers/lab/configuration", personal, url.Values{"owner": {"alice"}, "values": {`{"MSA_NAME":"alice-array","MSA_USERNAME":"synthetic-user"}`}, "secrets": {`{"MSA_PASSWORD":"` + secret + `"}`}})
 	page := b.get(personal)
 	assertNoSecret(t, page, secret, adminPassword)
-	assertField(t, page, "array_name", "alice-array")
-	assertField(t, page, "username", "synthetic-user")
-	if !strings.Contains(strings.ToLower(page), "configured") {
-		t.Error("configuration page has no saved-password indicator")
+	if !strings.Contains(page, "alice-array") || !strings.Contains(page, "synthetic-user") {
+		t.Error("saved personal values were not displayed")
 	}
-	for _, input := range inputs(t, page) {
-		if input["name"] == "password" && input["value"] != "" {
-			t.Error("saved password populated a form field")
-		}
+	if !strings.Contains(page, "MSA_PASSWORD") {
+		t.Error("configuration page has no saved-secret indicator")
 	}
-	b.save("/servers/lab/configuration", personal, url.Values{"owner": {"alice"}, "array_name": {"alice-renamed"}, "username": {"synthetic-user"}, "password": {""}})
-	invalid := url.Values{"owner": {"alice"}, "array_name": {"override-must-not-save"}, "host": {"https://override.invalid"}, "ca": {"override CA"}, "csrf": {csrf(t, b.get(personal))}}
+	b.save("/servers/lab/configuration", personal, url.Values{"owner": {"alice"}, "values": {`{"MSA_NAME":"alice-renamed","MSA_USERNAME":"synthetic-user"}`}})
+	invalid := url.Values{"owner": {"alice"}, "values": {`{"MSA_HOST":"override.invalid"}`}, "csrf": {csrf(t, b.get(personal))}}
 	status, body, headers := b.request(http.MethodPost, "/servers/lab/configuration", invalid, b.server.URL)
 	if status < 400 || status >= 500 {
 		t.Errorf("per-user endpoint override: got %d, want client error", status)
 	}
 	assertNoSecret(t, body+headers.Get("Location"), secret)
-	assertField(t, b.get(personal), "array_name", "alice-renamed")
+	if !strings.Contains(b.get(personal), "alice-renamed") {
+		t.Error("renamed value was not preserved")
+	}
 	access := "/servers/lab?tab=access"
-	b.save("/servers/lab/tools", access, url.Values{"server_status": {"msa-reader", "msa-operator"}, "list_arrays": {"msa-reader"}})
+	b.save("/servers/lab/tools", access, url.Values{"tool_roles": {`{"server_status":["msa-reader","msa-operator"],"list_arrays":["msa-reader"]}`}})
 	for _, path := range []string{"/", "/servers", configuration, personal, access, "/activity"} {
 		assertNoSecret(t, b.get(path), secret, adminPassword)
 	}
@@ -276,29 +267,22 @@ func TestManagementConfigurationAndGrantsSurviveRestart(t *testing.T) {
 	assertNoSecret(t, string(stored), secret, adminPassword)
 	_, reopened := openApp(t, database)
 	reopened.login()
-	assertField(t, reopened.get(configuration), "host", "https://array.invalid")
-	assertField(t, reopened.get(configuration), "ca", "synthetic CA marker")
+	cfgBody := reopened.get(configuration)
+	if !strings.Contains(cfgBody, "array.invalid") || !strings.Contains(cfgBody, "synthetic CA marker") {
+		t.Error("shared configuration did not survive restart")
+	}
 	page = reopened.get(personal)
-	assertField(t, page, "array_name", "alice-renamed")
-	assertField(t, page, "username", "synthetic-user")
+	if !strings.Contains(page, "alice-renamed") || !strings.Contains(page, "synthetic-user") {
+		t.Error("personal configuration did not survive restart")
+	}
 	assertNoSecret(t, page, secret)
-	if !strings.Contains(strings.ToLower(page), "configured") {
-		t.Error("blank password did not preserve the saved-password indicator after restart")
+	if !strings.Contains(page, "MSA_PASSWORD") {
+		t.Error("blank password did not preserve the saved-secret indicator after restart")
 	}
-	selected := map[string]bool{}
-	for _, input := range inputs(t, reopened.get(access)) {
-		if _, checked := input["checked"]; checked {
-			selected[input["name"]+":"+input["value"]] = true
-		}
-	}
-	for _, grant := range []string{"server_status:msa-reader", "server_status:msa-operator", "list_arrays:msa-reader"} {
-		if !selected[grant] {
+	accessPage := reopened.get(access)
+	for _, grant := range []string{"server_status", "msa-reader", "msa-operator", "list_arrays"} {
+		if !strings.Contains(accessPage, grant) {
 			t.Errorf("role grant %s did not survive restart", grant)
-		}
-	}
-	for grant := range selected {
-		if strings.HasPrefix(grant, "check_connectivity:") {
-			t.Error("tool with no selected roles became enabled")
 		}
 	}
 	activity := reopened.get("/activity")

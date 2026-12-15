@@ -16,8 +16,12 @@ are limited to five per IP per 15 minutes. Sessions do not survive restart.
 
 The Windows development launcher protects the database key using current-user
 DPAPI. This is local development custody, not a production recovery/rotation
-design. The UI cannot execute configured commands, issue agent credentials,
-provision identity accounts, or test a real array. Named owners are configuration
+design. Saving a registration, configuration, role grant or approval starts no process.
+For generic installed servers an authenticated administrator can explicitly
+discover tool names after Enable, using a selected configuration owner. Imported
+names have empty grants. Agent discovery and calls use the caller's grants and
+configuration. Operators must trust the executable and any tool they grant.
+Named owners are configuration
 subjects only. Administrator passwords are entered at the terminal, not in URLs.
 
 Bearer credentials identify fixture users. Upstream API keys and configuration
@@ -38,11 +42,41 @@ Cross-origin POSTs are refused. Results containing the literal configured secret
 are refused with a generic error. This last guard is defense in depth, not a
 general data-loss-prevention mechanism: encodings or transformed secrets can evade it.
 
+## Built: UI-managed servers over MCP
+
+[Spec](specs/gateway-connection.md) (built 2026-12-12, uncommitted). Each threat below
+has a refusal test in `internal/management/gateway_connection_acceptance_test.go`:
+
+- Saved data becoming executable: only an explicit approval of the exact
+  command enables a server, and changing the command withdraws it.
+  Withdrawal is persisted atomically: restoring an older executable cannot
+  resurrect its approval, including after restart.
+- Token handling in the UI: shown once, hashed, short-lived, revocable,
+  never in URLs, logs or activity; `global` cannot be a subject.
+- Cookie/CSRF and bearer auth sharing an origin: separate MCP listener; the UI
+  cookie never authenticates MCP.
+- Enumeration: unknown, disabled and ungranted servers/tools refuse identically
+  and start no process.
+- Stale authorization: grants, disable and revocation are rechecked at call time.
+- Credential crossover in per-user mode: no fallback to global or other users.
+- Call audit leaking data: records metadata only, scanned for secrets in tests.
+- Shared caching of per-caller tool lists: results are `private` with no TTL
+  and responses `no-store` (`TestToolListIsPrivateAndNotCached`).
+- Application-error diagnostic leakage: upstream `IsError` results become fresh
+  generic-only tool errors, discarding content, metadata and structured data.
+  The approval and error regressions are recorded in the
+  [review-fix evidence](specs/gateway-review-fixes.md).
+
+Remaining limits: HTTP-level refusals (401, 403 for unserved servers) are not
+audited; an audit write failure does not block the call; external OIDC is
+verified against a loopback test IdP (live external IdP verification pending),
+and `-dev-local-auth` uses in-memory test tokens.
+
 ## Open work before production
 
 | Gap | Required next evidence | Proposed owner / deadline |
 | --- | --- | --- |
-| OIDC and MCP OAuth interoperability | Real issuer, audience, scope, discovery, expiry and client tests | Michael / before stack adoption for production |
+| OIDC and MCP OAuth interoperability | Loopback test-IdP OIDC PKCE + RFC 9728 + JWT/JWKS built; verify against real external issuer before production | Michael / before stack adoption for production |
 | Framework identity and authorization integration | Replace fixture issuer; evaluate framework policies and deny behavior | Michael / before production design approval |
 | Real hardware behavior | Real HPE MSA stdio and fixed/user policies passed with a simulator; hardware-specific behavior remains unverified | Michael / before real IT connectivity |
 | Runtime isolation | Linux process groups/container cleanup, resource/egress controls and malicious-child tests | Michael / before real IT connectivity |

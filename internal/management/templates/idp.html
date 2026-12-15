@@ -1,0 +1,45 @@
+{{define "idp"}}
+<div class="form-grid">
+  <section class="panel">
+    <div class="panel-heading">
+      <div><h2>OIDC &amp; MCP OAuth configuration</h2><p>{{if .IDP.Locked}}Locked by startup environment variables.{{else}}Save settings to encrypted storage, then verify &amp; activate OIDC.{{end}}</p></div>
+      <span class="badge {{if .IDP.Active}}good{{else}}neutral{{end}}">{{if .IDP.Active}}OIDC active{{else}}Local dev auth{{end}}</span>
+    </div>
+    <form class="form-body" method="post" action="/idp">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="issuer">Issuer URL</label>
+      <input id="issuer" name="issuer" required placeholder="https://login.example.com/v2.0" value="{{.IDP.Issuer}}" {{if .IDP.Locked}}readonly{{end}}>
+      <small>Must use HTTPS (or loopback HTTP for local testing). Saving does not contact the issuer.</small>
+      <label for="audience">MCP Audience</label>
+      <input id="audience" name="audience" required placeholder="https://mcp.example.local" value="{{.IDP.Audience}}" {{if .IDP.Locked}}readonly{{end}}>
+      <label for="client-id">Client ID</label>
+      <input id="client-id" name="client_id" required value="{{.IDP.ClientID}}" {{if .IDP.Locked}}readonly{{end}}>
+      <div class="label-line"><label for="client-secret">Client secret</label>{{if .IDP.SecretConfigured}}<span class="badge good">Configured</span>{{end}}</div>
+      <input id="client-secret" name="client_secret" type="password" autocomplete="new-password" placeholder="{{if .IDP.SecretConfigured}}Leave blank to keep saved secret{{else}}Enter client secret{{end}}" {{if .IDP.Locked}}disabled{{end}}>
+      <label for="scope">Required MCP scope</label>
+      <input id="scope" name="scope" value="{{.IDP.Scope}}" {{if .IDP.Locked}}readonly{{end}}>
+      <label for="admin-role">Administrator role</label>
+      <input id="admin-role" name="admin_role" value="{{.IDP.AdminRole}}" {{if .IDP.Locked}}readonly{{end}}>
+      <label for="redirect-url">Redirect URL <span class="optional">optional</span></label>
+      <input id="redirect-url" name="redirect_url" placeholder="Auto-derived from request origin + /auth/callback" value="{{.IDP.RedirectURL}}" {{if .IDP.Locked}}readonly{{end}}>
+      <label for="public-mcp-url">Public MCP URL (PosternProxy) <span class="optional">optional</span></label>
+      <input id="public-mcp-url" name="public_mcp_url" placeholder="https://mcp.example.com" value="{{.IDP.PublicMCPURL}}" {{if .IDP.Locked}}readonly{{end}}>
+      <small>External HTTPS origin used in OAuth discovery metadata when fronted by a reverse proxy.</small>
+      {{if not .IDP.Locked}}
+      <div class="form-actions"><span class="secure-note">◇ Encrypted storage</span><button class="button primary">Save identity provider</button></div>
+      {{end}}
+    </form>
+    {{if and (not .IDP.Locked) .IDP.Issuer}}
+    <form class="form-body" method="post" action="/idp/activate">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="button secondary">Verify &amp; activate OIDC</button>
+    </form>
+    {{end}}
+  </section>
+  <aside class="context-card">
+    <h2>How OIDC works</h2>
+    <p>When active, the management UI uses Authorization Code + PKCE (S256) and the MCP endpoint validates bearer JWTs against the provider's JWKS.</p>
+    <p class="hint">In-memory agent test tokens (<code>/tokens</code>) are disabled once OIDC is active.</p>
+  </aside>
+</div>
+{{end}}

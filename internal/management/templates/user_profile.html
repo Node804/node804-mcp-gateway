@@ -1,0 +1,59 @@
+{{define "user-profile"}}
+<a class="back-link" href="/users">← All users</a>
+<div class="form-grid">
+  <section class="panel">
+    <div class="panel-heading">
+      <div><h2>User profile: {{.UserProfile.User.Subject}}</h2><p>Set a local password and select roles and allowed MCP servers.</p></div>
+      {{if .UserProfile.User.HasPassword}}<span class="badge good">Local password</span>{{else}}<span class="badge neutral">OIDC / Gateway</span>{{end}}
+    </div>
+    <form class="form-body" method="post" action="/users/{{.UserProfile.User.Subject}}">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="profile-password">Set or update local password <span class="optional">optional · 8–72 chars</span></label>
+      <input id="profile-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" placeholder="{{if .UserProfile.User.HasPassword}}Leave blank to keep existing password{{else}}Enter a local password{{end}}">
+      <fieldset class="role-choices">
+        <legend>Assigned roles</legend>
+        {{if .UserProfile.RoleChecks}}
+          {{range .UserProfile.RoleChecks}}
+          <label class="check"><input type="checkbox" name="roles" value="{{.Role}}"{{if .Checked}} checked{{end}}> <span>{{.Role}}</span></label>
+          {{end}}
+        {{else}}
+          <p class="hint">No roles created yet. <a class="text-link" href="/roles">Create a role →</a></p>
+        {{end}}
+      </fieldset>
+      <fieldset class="role-choices">
+        <legend>Gateway administration</legend>
+        <label class="check"><input type="checkbox" name="gateway_admin" value="1"{{if .UserProfile.User.GatewayAdmin}} checked{{end}}> <span>Gateway Admin <small class="muted">(full access: register/delete servers, users, roles, IdP)</small></span></label>
+      </fieldset>
+      <fieldset class="role-choices">
+        <legend>MCP Server Admin for servers <span class="optional">can manage config, roles, and tools for checked servers only</span></legend>
+        {{if .UserProfile.ManagedServerChecks}}
+          {{range .UserProfile.ManagedServerChecks}}
+          <label class="check"><input type="checkbox" name="managed_servers" value="{{.ID}}"{{if .Checked}} checked{{end}}> <span>{{.Name}} (<code>{{.ID}}</code>)</span></label>
+          {{end}}
+        {{else}}
+          <p class="hint">No servers registered yet.</p>
+        {{end}}
+      </fieldset>
+      <fieldset class="role-choices">
+        <legend>Allowed MCP servers <span class="optional">only checked servers are accessible to this user</span></legend>
+        {{if .UserProfile.ServerChecks}}
+          {{range .UserProfile.ServerChecks}}
+          <label class="check"><input type="checkbox" name="servers" value="{{.ID}}"{{if .Checked}} checked{{end}}> <span>{{.Name}} (<code>{{.ID}}</code>)</span></label>
+          {{end}}
+        {{else}}
+          <p class="hint">No servers registered yet.</p>
+        {{end}}
+      </fieldset>
+      <div class="form-actions"><span class="secure-note">◇ Encrypted storage</span><button class="button primary">Save user profile</button></div>
+    </form>
+  </section>
+  <aside class="context-card">
+    <h2>Remove user</h2>
+    <p>Permanently remove <strong>{{.UserProfile.User.Subject}}</strong> from local and gateway user access.</p>
+    <form method="post" action="/users/{{.UserProfile.User.Subject}}/delete">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="button secondary wide">Remove user</button>
+    </form>
+  </aside>
+</div>
+{{end}}

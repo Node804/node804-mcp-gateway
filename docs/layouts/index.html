@@ -1,0 +1,13 @@
+{{ define "main" }}
+<h1>{{ .Title }}</h1>
+{{ with .Description }}<p class="lead">{{ . }}</p>{{ end }}
+{{ .Content }}
+<div class="card-grid">
+  {{ range .Site.Home.Sections.ByWeight }}
+  <a class="doc-card" href="{{ .RelPermalink }}">
+    <strong>{{ .Title }}</strong>
+    <span>{{ .Description }}</span>
+  </a>
+  {{ end }}
+</div>
+{{ end }}

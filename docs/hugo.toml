@@ -1,0 +1,20 @@
+baseURL = "/"
+locale = "en-US"
+title = "MCP Gateway Documentation"
+contentDir = "content"
+layoutDir = "layouts"
+staticDir = "static"
+publishDir = "public"
+enableRobotsTXT = true
+
+[params]
+  description = "User manual for NODE804 MCP Gateway — on-premises management, OAuth 2.1, and isolated stdio MCP serving."
+  githubRepo = "https://github.com/Node804/mcp-gateway"
+  registryRepo = "https://github.com/Node804/node804-mcp-registry"
+
+[markup.goldmark.renderer]
+  unsafe = true
+
+[markup.tableOfContents]
+  startLevel = 2
+  endLevel = 3

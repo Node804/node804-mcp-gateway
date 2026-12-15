@@ -1,4 +1,4 @@
-# Windows local-development launcher. The database key is protected with the
+﻿# Windows local-development launcher. The database key is protected with the
 # current Windows user's DPAPI key; it is never printed or stored in plaintext.
 param([string]$Listen = '127.0.0.1:8080')
 $ErrorActionPreference = 'Stop'
@@ -31,7 +31,7 @@ try {
         $securePassword = Read-Host 'Choose the administrator password for this run (16–72 bytes)' -AsSecureString
         $env:MCP_GATEWAY_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', $securePassword).Password
     }
-    & go run ./cmd/gateway -listen $Listen
+    & go run ./cmd/gateway -dev-local-auth -listen $Listen
     if ($LASTEXITCODE -ne 0) { throw 'Management UI stopped with an error.' }
 } finally {
     $env:MCP_GATEWAY_KEY = $previousKey
