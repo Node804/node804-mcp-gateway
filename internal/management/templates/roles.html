@@ -1,0 +1,91 @@
+{{define "roles"}}
+<div class="form-grid">
+  <section class="panel">
+    <div class="panel-heading"><div><h2>Role directory</h2><p>Select a role to assign MCP servers and tools.</p></div></div>
+    {{if .RoleGroups}}
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Role</th><th>Server grants</th><th><span class="sr-only">Manage</span></th></tr></thead>
+        <tbody>
+          {{range .RoleGroups}}
+          <tr>
+            <td><a class="text-link" href="/roles/{{.Name}}"><strong>{{.Name}}</strong></a></td>
+            <td>{{if .Grants}}{{range $srv, $tools := .Grants}}<code>{{$srv}}: {{len $tools}} tool(s)</code> {{end}}{{else}}<span class="muted">No tools granted yet</span>{{end}}</td>
+            <td><div class="form-actions"><a class="button secondary" href="/roles/{{.Name}}">Manage →</a><form method="post" action="/roles/{{.Name}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button class="button secondary">Remove</button></form></div></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="form-body"><p class="hint">No roles created yet. Add your first role on the right.</p></div>
+    {{end}}
+  </section>
+  <aside class="context-card">
+    <h2>Add role</h2>
+    <p>Create a role, then choose which servers and tools it can access.</p>
+    <form method="post" action="/roles">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="new-role-name">Role name</label>
+      <input id="new-role-name" name="name" required placeholder="ops-readers">
+      <button class="button primary wide">Add role →</button>
+    </form>
+  </aside>
+</div>
+{{end}}
+{{define "role-detail"}}
+<a class="back-link" href="/roles">← All roles</a>
+<div class="form-grid">
+  <section class="panel">
+    <div class="panel-heading"><div><h2>Role: {{.RoleDetail.Name}}</h2><p>Grant this role access to MCP servers, then configure per-server tool access.</p></div></div>
+    <form class="form-body" method="post" action="/roles/{{.RoleDetail.Name}}">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      {{if .RoleDetail.Servers}}
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Allow</th><th>Server</th><th>Tools</th><th><span class="sr-only">Configure</span></th></tr></thead>
+          <tbody>
+            {{range .RoleDetail.Servers}}
+            <tr>
+              <td><label class="check"><input type="checkbox" name="servers" value="{{.ID}}"{{if .Granted}} checked{{end}}></label></td>
+              <td><strong>{{.Name}}</strong> <code>{{.ID}}</code></td>
+              <td>{{if .Granted}}{{.ToolCount}} granted{{else}}<span class="muted">Not assigned</span>{{end}}</td>
+              <td>{{if .Granted}}<a class="button secondary" href="/roles/{{$.RoleDetail.Name}}/servers/{{.ID}}">Configure tools →</a>{{else}}<span class="muted">Save to configure</span>{{end}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}
+        <p class="hint">No MCP servers registered yet.</p>
+      {{end}}
+      <div class="form-actions"><span class="muted">Only checked servers are assigned to this role.</span><button class="button primary">Save server access</button></div>
+    </form>
+  </section>
+  <aside class="context-card">
+    <h2>Remove role</h2>
+    <p>Deleting <strong>{{.RoleDetail.Name}}</strong> removes this role and revokes its tool grants across all servers.</p>
+    <form method="post" action="/roles/{{.RoleDetail.Name}}/delete">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="button secondary wide">Remove role</button>
+    </form>
+  </aside>
+</div>
+{{end}}
+{{define "role-server"}}
+<a class="back-link" href="/roles/{{.RoleDetail.Name}}">← Back to {{.RoleDetail.Name}}</a>
+<section class="panel narrow">
+  <div class="panel-heading"><div><h2>{{.RoleDetail.Name}} · {{.RoleDetail.ServerName}}</h2><p>Select which tools on <code>{{.RoleDetail.ServerID}}</code> this role can discover and call.</p></div></div>
+  <form class="form-body" method="post" action="/roles/{{.RoleDetail.Name}}/servers/{{.RoleDetail.ServerID}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    {{if .RoleDetail.Tools}}
+      {{range .RoleDetail.Tools}}
+      <label class="check"><input type="checkbox" name="grant" value="{{.Name}}"{{if .Checked}} checked{{end}}> <span><code>{{.Name}}</code>{{if .Description}} — <small>{{.Description}}</small>{{end}}</span></label>
+      {{end}}
+    {{else}}
+      <p class="hint">No tools discovered for this server yet. <a class="text-link" href="/servers/{{.RoleDetail.ServerID}}?tab=access">Discover tools →</a></p>
+    {{end}}
+    <div class="form-actions"><span class="muted">Syncs directly with {{.RoleDetail.ServerName}} tool access.</span><button class="button primary">Save tool access</button></div>
+  </form>
+</section>
+{{end}}

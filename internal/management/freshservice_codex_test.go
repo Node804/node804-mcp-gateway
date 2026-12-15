@@ -109,6 +109,11 @@ func TestFreshserviceCodexClient(t *testing.T) {
 		t.Fatal("both executable paths must be absolute")
 	}
 	h := gcSetup(t)
+	h.b.save("/servers", "/servers/new", url.Values{"id": {"freshservice"}, "name": {"Freshservice simulator"}, "mode": {"per-user"}, "source_kind": {"local"}, "python": {server}})
+	runFreshserviceCalls(t, h, bin)
+}
+
+func runFreshserviceCalls(t *testing.T, h *gcHarness, bin string) {
 	keys := map[string]string{"alice": gcRandom("test-"), "bob": gcRandom("test-")}
 	var mu sync.Mutex
 	var observed []string
@@ -135,7 +140,7 @@ func TestFreshserviceCodexClient(t *testing.T) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: sim.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	h.b.save("/servers", "/servers/new", url.Values{"id": {"freshservice"}, "name": {"Freshservice simulator"}, "mode": {"per-user"}, "source_kind": {"local"}, "python": {server}})
+
 	config := func(owner, field string, values map[string]string) {
 		data, _ := json.Marshal(values)
 		h.b.save("/servers/freshservice/configuration", "/servers/freshservice?tab=configuration", url.Values{"owner": {owner}, field: {string(data)}})
@@ -178,4 +183,15 @@ func TestFreshserviceCodexClient(t *testing.T) {
 	if !slices.Equal(observed, []string{"alice GET /api/v2/tickets/101", "bob GET /api/v2/tickets/102", "alice GET /api/v2/tickets/104"}) {
 		t.Fatalf("unexpected simulator requests: %v", observed)
 	}
+}
+
+func TestFreshserviceZeroConfigInstallAction(t *testing.T) {
+	h := gcSetup(t)
+	h.b.save("/servers", "/servers/new", url.Values{"id": {"freshservice"}, "name": {"Freshservice"}, "mode": {"per-user"}, "source_kind": {"catalog"}, "catalog_id": {"freshservice"}})
+	page := "/servers/freshservice"
+	if !strings.Contains(h.b.get(page), page+"/install") {
+		t.Fatal("no install form on saved Freshservice registration")
+	}
+	h.wantState("freshservice", "saved")
+	h.enableRefused("freshservice")
 }

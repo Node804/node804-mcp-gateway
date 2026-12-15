@@ -3,8 +3,6 @@ package management
 import (
 	"encoding/json"
 	"errors"
-
-	"net"
 	"net/http"
 	"slices"
 	"sort"
@@ -30,51 +28,28 @@ var stateWords = map[string]string{stateSaved: "Saved", stateNeedsConf: "Needs c
 // runnable reports whether this registration can be served in this increment:
 // an installed local executable has a concrete command to approve.
 func (rec record) runnable() bool {
-	return rec.Source.localExecutable() && rec.Python != ""
+	return rec.Installed != "" || (rec.Source.localExecutable() && rec.Python != "")
+}
+
+func (rec record) executable() string {
+	if rec.Installed != "" {
+		return rec.Installed
+	}
+	return rec.Python
 }
 
 // command is the exact argument list an approval covers.
 func (rec record) command() []string {
-	if rec.Source.Kind == "local" {
-		return append([]string{rec.Python}, rec.Source.Arguments...)
-	}
-	return append([]string{rec.Python}, gateway.HPEMSARegistration(rec.Python, rec.Mode).Args...)
+	return append([]string{rec.executable()}, rec.Source.Arguments...)
 }
 
 // missing lists what prevents enabling, by name only, never by value.
 func (rec record) missing() []string {
 	var out []string
-	if validateExecutable(rec.Python) != nil {
+	if validateExecutable(rec.executable()) != nil {
 		out = append(out, "Executable: an existing file at the saved absolute path")
 	}
-	if !rec.isMSA() {
-		return out
-	}
-	shared := rec.Configurations["global"].Fields
-	if rec.Mode == gateway.Global {
-		for _, f := range []struct{ key, label string }{{"MSA_HOST", "Array endpoint"}, {"MSA_NAME", "Array name"}, {"MSA_USERNAME", "Monitoring username"}, {"MSA_PASSWORD", "Monitoring password"}} {
-			if shared[f.key] == "" {
-				out = append(out, f.label+" in the global configuration")
-			}
-		}
-	} else if shared["MSA_HOST"] == "" {
-		out = append(out, "Array endpoint in the shared settings")
-	}
-	if host := shared["MSA_HOST"]; host != "" && !loopbackHostPort(host) {
-		out = append(out, "A loopback array endpoint with a port (synthetic targets only)")
-	}
-	granted := false
-	for _, tool := range toolCatalog {
-		granted = granted || len(rec.Tools[tool.Name]) > 0
-	}
-	if !granted {
-		out = append(out, "At least one tool role grant")
-	}
 	return out
-}
-func loopbackHostPort(host string) bool {
-	h, port, err := net.SplitHostPort(host)
-	return err == nil && port != "" && net.ParseIP(h) != nil && net.ParseIP(h).IsLoopback()
 }
 
 // state derives the server state; an approval applies only to the exact
@@ -130,6 +105,10 @@ func (a *App) afterServing(w http.ResponseWriter, r *http.Request, id string, er
 		a.detail(w, r, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
+	if r.PostFormValue("return_to") == "configuration" {
+		redirectSaved(w, r, configLocation(id, r.PostFormValue("owner")))
+		return
+	}
 	redirectSaved(w, r, "/servers/"+id)
 }
 
@@ -146,75 +125,83 @@ func (s storeSource) Lookup(server string) (gateway.Snapshot, bool) {
 	if st, _ := rec.state(); st != stateEnabled {
 		return gateway.Snapshot{}, false
 	}
-	if !rec.isMSA() {
-		return installedSnapshot(rec), true
+	snap := installedSnapshot(rec)
+	snap.AllowedFor = func(subject string) bool {
+		return s.repo.isUserSelected(subject, server) && s.repo.isUserAllowedServer(subject, server)
 	}
-	reg := gateway.HPEMSARegistration(rec.Python, rec.Mode)
-	reg.Tools = nil
-	for _, tool := range toolCatalog {
-		if roles := rec.Tools[tool.Name]; len(roles) > 0 {
-			reg.Tools = append(reg.Tools, gateway.Tool{Name: tool.Name, Roles: slices.Clone(roles)})
-		}
-	}
-	if rec.Mode == gateway.PerUser {
-		for _, field := range []string{"MSA_HOST", "MSA_TLS_CA"} {
-			if rec.Configurations["global"].Fields[field] != "" {
-				reg.GlobalFields = append(reg.GlobalFields, field)
-			}
-		}
-	}
-	configurations := rec.Configurations
-	return gateway.Snapshot{Registration: reg, Configuration: func(owner string) (gateway.Configuration, error) {
-		c, ok := configurations[owner]
-		if !ok || len(c.Fields) == 0 {
-			return gateway.Configuration{}, errors.New("configuration unavailable")
-		}
-		return c, nil
-	}}, true
+	return snap, true
 }
 
 // installedSnapshot uses the administrator's environment and grants for any local stdio server.
 func installedSnapshot(rec record) gateway.Snapshot {
-	reg := gateway.Registration{Command: rec.Python, Args: rec.Source.Arguments, Mode: rec.Mode, Profile: gateway.Installed}
+	reg := gateway.Registration{Command: rec.executable(), Args: rec.Source.Arguments, Mode: rec.Mode, Profile: gateway.Installed}
 	for name, roles := range rec.Tools {
 		if len(roles) > 0 {
 			reg.Tools = append(reg.Tools, gateway.Tool{Name: name, Roles: roles})
 		}
 	}
 	return gateway.Snapshot{Registration: reg, Configuration: func(owner string) (gateway.Configuration, error) {
-		personal, ok := rec.GenericConfigurations[owner]
-		if !ok && owner != "global" {
-			return gateway.Configuration{}, errors.New("personal configuration required")
-		}
-		cfg := gateway.Configuration{Fields: map[string]string{}}
-		seen := map[string]bool{}
-		add := func(env environmentConfiguration) error {
-			for _, group := range []struct {
-				fields map[string]string
-				secret bool
-			}{{env.Values, false}, {env.Secrets, true}} {
-				for k, v := range group.fields {
-					folded := strings.ToUpper(k)
-					if seen[folded] || !environmentName.MatchString(k) || folded == "SYSTEMROOT" {
-						return errors.New("conflicting environment name")
-					}
-					seen[folded] = true
-					cfg.Fields[k] = v
-					if group.secret && v != "" {
-						cfg.SecretValues = append(cfg.SecretValues, v)
-					}
-				}
-			}
-			return nil
-		}
-		if owner != "global" {
-			if err := add(rec.GenericConfigurations["global"]); err != nil {
-				return gateway.Configuration{}, err
-			}
-		}
-		err := add(personal)
-		return cfg, err
+		return buildInstalledConfig(rec, owner)
 	}}
+}
+
+func buildInstalledConfig(rec record, owner string) (gateway.Configuration, error) {
+	personal, ok := rec.GenericConfigurations[owner]
+	if !ok && owner != "global" {
+		return gateway.Configuration{}, errors.New("personal configuration required")
+	}
+	cfg := gateway.Configuration{Fields: map[string]string{}, ConfigFiles: map[string]string{}}
+	seen := map[string]bool{}
+	if owner != "global" {
+		if err := mergeInstalledEnv(&cfg, seen, rec.GenericConfigurations["global"]); err != nil {
+			return gateway.Configuration{}, err
+		}
+	}
+	if err := mergeInstalledEnv(&cfg, seen, personal); err != nil {
+		return gateway.Configuration{}, err
+	}
+	materializeManifestKeyring(rec, &cfg)
+	return cfg, nil
+}
+
+func mergeInstalledEnv(cfg *gateway.Configuration, seen map[string]bool, env environmentConfiguration) error {
+	for _, group := range []struct {
+		fields map[string]string
+		secret bool
+	}{{env.Values, false}, {env.Secrets, true}} {
+		for k, v := range group.fields {
+			if group.secret && strings.HasPrefix(k, "KEYRING::") {
+				parts := strings.SplitN(strings.TrimPrefix(k, "KEYRING::"), "::", 2)
+				if len(parts) == 2 && parts[0] != "" && parts[1] != "" && v != "" {
+					addKeyringEntry(cfg, parts[0], parts[1], v)
+				}
+				continue
+			}
+			if err := claimEnvKey(seen, k); err != nil {
+				return err
+			}
+			cfg.Fields[k] = v
+			if group.secret && v != "" {
+				cfg.SecretValues = append(cfg.SecretValues, v)
+			}
+		}
+	}
+	for k, v := range env.ConfigFiles {
+		if !environmentName.MatchString(k) || strings.EqualFold(k, "SYSTEMROOT") {
+			return errors.New("conflicting environment name")
+		}
+		cfg.ConfigFiles[k] = v
+	}
+	return nil
+}
+
+func claimEnvKey(seen map[string]bool, k string) error {
+	folded := strings.ToUpper(k)
+	if seen[folded] || !environmentName.MatchString(k) || folded == "SYSTEMROOT" {
+		return errors.New("conflicting environment name")
+	}
+	seen[folded] = true
+	return nil
 }
 
 // Agent access tokens: local test tokens, in memory only.
@@ -310,9 +297,6 @@ func (a *App) revokeToken(w http.ResponseWriter, r *http.Request) {
 
 // approvalCommand is the exact command line shown for approval.
 func approvalCommand(rec record) string {
-	if rec.Source.Kind == "local" {
-		data, _ := json.Marshal(rec.command())
-		return string(data)
-	}
-	return strings.Join(rec.command(), " ")
+	data, _ := json.Marshal(rec.command())
+	return string(data)
 }

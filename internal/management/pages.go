@@ -7,35 +7,79 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 )
 
 type serverView struct {
-	ID, Name, Python, Mode, Updated, Status        string
-	CredentialCount, EnabledTools                  int
-	IsMSA                                          bool
-	ProfileLabel, SourceKind, LaunchPlan, ArgsJSON string
-	Source                                         source
-	State, StateWord, ApprovalCommand              string
-	Missing                                        []string
-	Runnable                                       bool
-	LocalExecutable                                bool
+	ID, Name, Python, Mode, Updated, Status         string
+	CredentialCount, EnabledTools                   int
+	ProfileLabel, SourceKind, LaunchPlan, ArgsJSON  string
+	Source                                          source
+	State, StateWord, ApprovalCommand               string
+	Missing                                         []string
+	Runnable                                        bool
+	LocalExecutable                                 bool
+	CanInstall                                      bool
+	CanCheckUpdates, InstallActive                  bool
+	InstallPercent                                  int
+	InstallStep                                     string
+	Installed                                       string
+	UpdateStatus, AvailableVersion, UpdateCheckedAt string
 }
 type configurationView struct {
 	Owner, ArrayName, Host, Username, CA   string
 	PasswordConfigured, Shared, GlobalMode bool
+	HasManifest, ConfigVerified            bool
+	ConfigVerifiedAt, ConfigTestLog        string
 	Owners                                 []string
-	ValuesJSON                             string
+	ValuesJSON, ConfigFilesJSON            string
 	SecretNames                            []string
+	PredictedSecrets                       []string
+	EnvFields                              []envFieldView
+	SecretFields                           []secretFieldView
+	ConfigFiles                            []configFileView
 }
 type toolView struct {
 	Name, Title, Description string
 	Reader, Operator         bool
 }
+type toolRoleGrant struct {
+	Role    string
+	Checked bool
+}
+type genericToolView struct {
+	Name, Description, SchemaJSON, RolesCSV string
+	Grants                                  []toolRoleGrant
+}
+type userProfileView struct {
+	User                userRecord
+	RoleChecks          []toolRoleGrant
+	ServerChecks        []serverCheckView
+	ManagedServerChecks []serverCheckView
+}
+type serverCheckView struct {
+	ID, Name string
+	Checked  bool
+}
+type roleDetailView struct {
+	Name, ServerID, ServerName string
+	Servers                    []roleServerView
+	Tools                      []roleToolCheck
+}
+type roleServerView struct {
+	ID, Name  string
+	Granted   bool
+	ToolCount int
+}
+type roleToolCheck struct {
+	Name, Description string
+	Checked           bool
+}
 type pageData struct {
 	Page, Title, Subtitle, CSRF, Error, Notice, Tab string
-	Admin                                           bool
+	Admin, ServerAdmin, OIDCMode                    bool
 	Servers                                         []serverView
 	Server                                          serverView
 	Config                                          configurationView
@@ -43,32 +87,42 @@ type pageData struct {
 	Events                                          []event
 	ServerCount, CredentialCount, EnabledTools      int
 	Catalog                                         []catalogEntry
+	CatalogSync                                     catalogSyncView
 	ToolRolesJSON                                   string
+	GenericTools                                    []genericToolView
 	Calls                                           []callEvent
 	Tokens                                          []tokenView
+	IDP                                             idpView
+	UserPortal                                      bool
+	ShowForm                                        bool
+	UserSubject                                     string
+	UserServers                                     []userServerView
 	Roles                                           []string
+	UnassignedRoles                                 []string
 	IssuedToken, IssuedSubject, MCPAddress          string
+	Users                                           []userRecord
+	RoleGroups                                      []roleGroup
+	UserProfile                                     userProfileView
+	RoleDetail                                      roleDetailView
 }
 
 func view(rec record) serverView {
-	v := serverView{ID: rec.ID, Name: rec.Name, Python: rec.Python, Mode: string(rec.Mode), Updated: rec.Updated.Format("Jan 2, 15:04 UTC"), CredentialCount: len(rec.Configurations), Status: "Setup needed"}
-	v.CredentialCount += len(rec.GenericConfigurations)
-	v.IsMSA = rec.isMSA()
+	v := serverView{ID: rec.ID, Name: rec.Name, Python: rec.Python, Mode: string(rec.Mode), Updated: rec.Updated.Format("Jan 2, 15:04 UTC"), CredentialCount: len(rec.GenericConfigurations), Status: "Setup needed"}
+	v.Installed = rec.Installed
+	v.UpdateStatus = rec.UpdateStatus
+	v.AvailableVersion = rec.AvailableVersion
+	v.UpdateCheckedAt = rec.UpdateCheckedAt
+	v.CanCheckUpdates = rec.Source.Kind != "" && rec.Source.Kind != "local"
 	v.Source = rec.Source
 	v.SourceKind = rec.Source.Kind
 	v.LocalExecutable = rec.Source.localExecutable()
 	if v.SourceKind == "" {
 		v.SourceKind = "local"
 		v.Source.Entrypoint = rec.Python
-		if len(v.Source.Arguments) == 0 {
-			v.Source.Arguments = []string{"-I", "-m", "hpe_msa_mcp"}
-		}
 	}
 	v.ProfileLabel = "Custom MCP · " + v.SourceKind
 	if c, ok := findCatalog(rec.Source.CatalogID); ok {
 		v.ProfileLabel = c.Name
-	} else if v.IsMSA {
-		v.ProfileLabel = "HPE MSA"
 	}
 	v.LaunchPlan = v.Source.plan()
 	args, _ := json.Marshal(v.Source.Arguments)
@@ -98,7 +152,12 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, data pageData, stat
 		s, _ = a.current(r)
 	}
 	data.Admin = s.admin
-	data.Catalog = catalog
+	data.ServerAdmin = !s.admin && len(a.managedServers(s)) > 0
+	if data.ServerAdmin && data.UserSubject == "" {
+		data.UserSubject = s.subject
+	}
+	data.OIDCMode = a.oidc.Load() != nil
+	data.Catalog = loadCatalogEntriesFromDir(a.catalogDir())
 	data.CSRF = s.csrf
 	if r.URL.Query().Get("saved") == "1" {
 		data.Notice = "Changes saved."
@@ -127,13 +186,18 @@ func (a *App) overview(w http.ResponseWriter, r *http.Request) {
 		data.Title = "MCP servers"
 		data.Subtitle = "Register servers and manage how your team connects."
 	}
+	s, _ := r.Context().Value(sessionContextKey{}).(session)
+	managed := a.managedServers(s)
 	for _, rec := range records {
+		if !s.admin && !slices.Contains(managed, rec.ID) {
+			continue
+		}
 		v := view(rec)
 		data.Servers = append(data.Servers, v)
 		data.CredentialCount += v.CredentialCount
 		data.EnabledTools += v.EnabledTools
 	}
-	data.ServerCount = len(records)
+	data.ServerCount = len(data.Servers)
 	if data.Page == "overview" {
 		data.Events, err = a.repo.events()
 		if err != nil {
@@ -161,57 +225,20 @@ func (a *App) detail(w http.ResponseWriter, r *http.Request, message string, sta
 		owner = "global"
 	}
 	data := pageData{Page: "detail", Title: rec.Name, Server: view(rec), Error: message, Tab: r.URL.Query().Get("tab")}
+	data.Server.CanInstall = a.installer != nil && rec.Installed == "" && a.installer.supports(rec.Source)
+	if data.Server.CanInstall {
+		if p := a.installer.getProgress(rec.ID); p.Active {
+			data.Server.InstallActive = true
+			data.Server.InstallPercent = p.Percent
+			data.Server.InstallStep = p.Step
+		}
+	}
 	data.Subtitle = data.Server.ProfileLabel + " · " + data.Server.StateWord
 	if data.Tab != "configuration" && data.Tab != "access" {
 		data.Tab = "settings"
 	}
-	c := rec.Configurations[owner]
-	data.Config = configurationView{Owner: owner, Shared: owner == "global", GlobalMode: string(rec.Mode) == "global", ArrayName: c.Fields["MSA_NAME"], Username: c.Fields["MSA_USERNAME"], CA: c.Fields["MSA_TLS_CA"], PasswordConfigured: c.Fields["MSA_PASSWORD"] != ""}
-	if host := c.Fields["MSA_HOST"]; host != "" {
-		data.Config.Host = "https://" + host
-	}
-	for name := range rec.Configurations {
-		if name != "global" {
-			data.Config.Owners = append(data.Config.Owners, name)
-		}
-	}
-	sort.Strings(data.Config.Owners)
-	if !rec.isMSA() {
-		cfg := rec.GenericConfigurations[owner]
-		if cfg.Values == nil {
-			cfg.Values = map[string]string{}
-		}
-		values, _ := json.MarshalIndent(cfg.Values, "", "  ")
-		data.Config.ValuesJSON = string(values)
-		for key := range cfg.Secrets {
-			data.Config.SecretNames = append(data.Config.SecretNames, key)
-		}
-		sort.Strings(data.Config.SecretNames)
-		data.Config.Owners = nil
-		for name := range rec.GenericConfigurations {
-			if name != "global" {
-				data.Config.Owners = append(data.Config.Owners, name)
-			}
-		}
-		sort.Strings(data.Config.Owners)
-		grants := rec.Tools
-		if grants == nil {
-			grants = map[string][]string{}
-		}
-		roles, _ := json.MarshalIndent(grants, "", "  ")
-		data.ToolRolesJSON = string(roles)
-	}
-	for _, tool := range toolCatalog {
-		for _, role := range rec.Tools[tool.Name] {
-			if role == "msa-reader" {
-				tool.Reader = true
-			}
-			if role == "msa-operator" {
-				tool.Operator = true
-			}
-		}
-		data.Tools = append(data.Tools, tool)
-	}
+	data.Config = configurationView{Owner: owner, Shared: owner == "global", GlobalMode: string(rec.Mode) == "global", ConfigTestLog: rec.ConfigTestLog}
+	a.fillGenericDetail(&data, rec, owner)
 	a.render(w, r, data, status)
 }
 func redirectSaved(w http.ResponseWriter, r *http.Request, path string) {
@@ -219,8 +246,101 @@ func redirectSaved(w http.ResponseWriter, r *http.Request, path string) {
 	if strings.Contains(path, "?") {
 		separator = "&"
 	}
+	// #nosec G710 -- path is an internal route constructed by management handlers.
 	http.Redirect(w, r, path+separator+"saved=1", 303)
 }
 func configLocation(id, owner string) string {
 	return "/servers/" + id + "?tab=configuration&owner=" + url.QueryEscape(owner)
+}
+
+func buildGenericToolViews(rec record, roles []string) []genericToolView {
+	seen := map[string]bool{}
+	names := make([]string, 0, len(rec.DiscoveredTools)+len(rec.Tools))
+	for name := range rec.DiscoveredTools {
+		seen[name] = true
+		names = append(names, name)
+	}
+	for name := range rec.Tools {
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	out := make([]genericToolView, 0, len(names))
+	for _, name := range names {
+		dt := rec.DiscoveredTools[name]
+		var schemaJSON string
+		if dt.InputSchema != nil {
+			schema, _ := json.MarshalIndent(dt.InputSchema, "", "  ")
+			schemaJSON = string(schema)
+		}
+		grants := make([]toolRoleGrant, 0, len(roles))
+		for _, role := range roles {
+			grants = append(grants, toolRoleGrant{Role: role, Checked: slices.Contains(rec.Tools[name], role)})
+		}
+		out = append(out, genericToolView{
+			Name:        name,
+			Description: dt.Description,
+			SchemaJSON:  schemaJSON,
+			RolesCSV:    strings.Join(rec.Tools[name], ", "),
+			Grants:      grants,
+		})
+	}
+	return out
+}
+
+func (a *App) fillGenericDetail(data *pageData, rec record, owner string) {
+	cfg := rec.GenericConfigurations[owner]
+	if cfg.Values == nil {
+		cfg.Values = map[string]string{}
+	}
+	if len(cfg.Values) == 0 && owner == "global" && len(rec.PredictedValues) > 0 {
+		for _, k := range rec.PredictedValues {
+			cfg.Values[k] = ""
+		}
+	}
+	values, _ := json.MarshalIndent(cfg.Values, "", "  ")
+	data.Config.ValuesJSON = string(values)
+	data.Config.ConfigFilesJSON = marshalConfigFiles(cfg.ConfigFiles)
+	data.Config.PredictedSecrets = rec.PredictedSecrets
+	for key := range cfg.Secrets {
+		data.Config.SecretNames = append(data.Config.SecretNames, key)
+	}
+	sort.Strings(data.Config.SecretNames)
+	data.Config.Owners = nil
+	for name := range rec.GenericConfigurations {
+		if name != "global" {
+			data.Config.Owners = append(data.Config.Owners, name)
+		}
+	}
+	sort.Strings(data.Config.Owners)
+	grants := rec.Tools
+	if grants == nil {
+		grants = map[string][]string{}
+	}
+	roles, _ := json.MarshalIndent(grants, "", "  ")
+	data.ToolRolesJSON = string(roles)
+	data.Roles, data.UnassignedRoles = a.availableRoles(rec)
+	data.GenericTools = buildGenericToolViews(rec, data.Roles)
+	data.Config.ConfigVerified = rec.ConfigVerified
+	data.Config.ConfigVerifiedAt = rec.ConfigVerifiedAt
+	buildConfigurationWizard(rec, owner, cfg, &data.Config)
+}
+
+func marshalConfigFiles(files map[string]string) string {
+	if len(files) == 0 {
+		return "{}"
+	}
+	rawMap := map[string]any{}
+	for k, v := range files {
+		var parsed any
+		if json.Unmarshal([]byte(v), &parsed) == nil {
+			rawMap[k] = parsed
+		} else {
+			rawMap[k] = v
+		}
+	}
+	out, _ := json.MarshalIndent(rawMap, "", "  ")
+	return string(out)
 }

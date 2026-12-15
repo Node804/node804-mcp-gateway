@@ -214,7 +214,12 @@ func TestGenericSourceConfigurationSecretsAndRoles(t *testing.T) {
 	if !strings.Contains(page, "API_TOKEN") {
 		t.Error("blank secrets did not preserve a visible masked secret name after restart")
 	}
-	assertJSONFormField(t, reopened.get(access), "tool_roles", roles)
+	accessPage := reopened.get(access)
+	for _, want := range []string{"lookup&#9;support-reader", "inspect&#9;support-reader", "inspect&#9;support-operator"} {
+		if !strings.Contains(accessPage, `value="`+want+`" checked`) {
+			t.Errorf("expected checked grant %q on access tab after restart", want)
+		}
+	}
 	for _, path := range []string{"/servers/generic", config, personal, access, "/activity"} {
 		page := reopened.get(path)
 		assertNoSecret(t, page, sharedSecret, userSecret)

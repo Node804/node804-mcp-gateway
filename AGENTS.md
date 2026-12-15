@@ -64,8 +64,9 @@ Security (these have tests; keep them passing and extend them):
   repositories or fetch user-supplied URLs. "Saved" means saved, not connected.
   Only an explicit Enable of the exact command permits MCP execution or the administrator’s Discover tools action,
   and a changed command needs a new approval.
-- The UI binds loopback only and uses the local administrator password until
-  OIDC is built and verified. Do not widen either.
+- The UI binds loopback only; OIDC and the built-in OAuth 2.1 broker are active
+  by default, with `-dev-local-auth` for local admin password and test tokens.
+  Do not widen loopback binding.
 - Secrets are write-only in the UI: encrypted at rest, masked on read, a blank
   field keeps the saved value. Never print them or put them in URLs, command
   arguments, logs, activity records, error messages or committed fixtures.
@@ -75,6 +76,11 @@ Security (these have tests; keep them passing and extend them):
 - Keep authentication, authorization, encrypted persistence and subprocess
   handling small and explicit; prefer the standard library and Laravel Go
   already in `go.mod` over new dependencies.
+- No hardcoded per-server configuration workarounds or special-case branches in
+  the gateway or management UI. Any capability a specific MCP server needs (such
+  as structured config files, environment variables, secrets, tool discovery, or
+  update checks) must be built as a generic feature exposed in the Management UI
+  for administrators to set up, configure, and monitor across any MCP server.
 
 Data and environments:
 
@@ -120,8 +126,16 @@ Style:
 ## Decisions
 
 Accepted decisions are rules: follow them or propose an amending decision in
-`docs/decisions/`. Current: [0001 Use Laravel Go](docs/decisions/0001-use-laravel-go.md)
+`docs/decisions/`. An ADR may be modified directly until a spec or code
+implements that decision; once a spec or code implements it, any change
+requires an amending or superseding ADR. Current: [0001 Use Laravel Go](docs/decisions/0001-use-laravel-go.md)
 (Go + Laravel Go, official Go MCP SDK, server-rendered UI with no frontend build).
 [0002 Gateway reads the management store](docs/decisions/0002-gateway-reads-management-store.md)
 (one process, separate UI and MCP loopback listeners, one store read at request time,
 explicit approval before a server runs).
+[0003 Installed stdio isolation](docs/decisions/0003-installed-stdio-isolation.md)
+(exact-command approval, post-Enable discovery, per-user isolation, sanitized errors).
+[0005 OIDC and MCP OAuth](docs/decisions/0005-local-dev-auth-and-tokens.md)
+(loopback-only, OIDC PKCE + JWT/JWKS + RFC 9728 by default, opt-in `-dev-local-auth`).
+[0006 Gateway OAuth 2.1 broker](docs/decisions/0006-gateway-oauth-broker.md)
+(built-in OAuth 2.1 AS/broker behind reverse proxy, DCR, PKCE, local + external OIDC users, external OIDC optional).

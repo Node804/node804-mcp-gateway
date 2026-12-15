@@ -1,0 +1,16 @@
+<div class="nav-section">
+  <ul class="nav-list">
+    <li><a class="{{ if .IsHome }}active{{ end }}" href="{{ "/" | relURL }}">Overview</a></li>
+  </ul>
+</div>
+{{ $current := .RelPermalink }}
+{{ range .Site.Home.Sections.ByWeight }}
+<div class="nav-section">
+  <a class="nav-section-title" href="{{ .RelPermalink }}">{{ .Title }}</a>
+  <ul class="nav-list">
+    {{ range .Pages.ByWeight }}
+    <li><a class="{{ if eq $current .RelPermalink }}active{{ end }}" href="{{ .RelPermalink }}">{{ .Title }}</a></li>
+    {{ end }}
+  </ul>
+</div>
+{{ end }}

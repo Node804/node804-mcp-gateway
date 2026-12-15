@@ -106,16 +106,7 @@ func prepareChild(reg Registration, c Configuration) (childConfig, error) {
 		child.env = append(child.env, "SystemRoot="+os.Getenv("SystemRoot"))
 	}
 	if reg.Profile == Installed {
-		dir, err := os.MkdirTemp("", "mcp-gateway-stdio-")
-		if err != nil {
-			return child, err
-		}
-		child.dir = dir
-		for k, v := range c.Fields {
-			child.env = append(child.env, k+"="+v)
-		}
-		child.secrets = c.SecretValues
-		return child, nil
+		return prepareInstalled(child, c)
 	}
 	if reg.Profile == "" {
 		if c.APIKey == "" || c.Zone == "" {
@@ -179,4 +170,99 @@ func prepareChild(reg Registration, c Configuration) (childConfig, error) {
 	child.secrets = []string{f["MSA_PASSWORD"]}
 	ok = true
 	return child, nil
+}
+
+func prepareInstalled(child childConfig, c Configuration) (childConfig, error) {
+	dir, err := os.MkdirTemp("", "mcp-gateway-stdio-")
+	if err != nil {
+		return child, err
+	}
+	child.dir = dir
+	child.env = append(child.env,
+		"HOME="+dir, "USERPROFILE="+dir, "APPDATA="+dir, "LOCALAPPDATA="+dir,
+		"XDG_CONFIG_HOME="+dir, "TMP="+dir, "TEMP="+dir,
+	)
+	for k, v := range c.Fields {
+		child.env = append(child.env, k+"="+v)
+	}
+	if err := writeConfigFiles(&child, c.ConfigFiles); err != nil {
+		child.close()
+		return child, err
+	}
+	if err := setupKeyring(&child, c.Keyring, c.Fields["PYTHONPATH"]); err != nil {
+		child.close()
+		return child, err
+	}
+	child.secrets = slices.Clone(c.SecretValues)
+	for _, accounts := range c.Keyring {
+		for _, secret := range accounts {
+			if secret != "" {
+				child.secrets = append(child.secrets, secret)
+			}
+		}
+	}
+	return child, nil
+}
+
+const gatewayKeyringPy = `import json, os
+from keyring.backend import KeyringBackend
+
+class GatewayKeyring(KeyringBackend):
+    priority = 10
+
+    def _load(self):
+        path = os.path.join(os.path.dirname(__file__), ".gateway-keyring.json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except OSError:
+            return {}
+
+    def get_password(self, service, username):
+        return self._load().get(service, {}).get(username)
+
+    def set_password(self, service, username, password):
+        raise RuntimeError("GatewayKeyring is read-only")
+
+    def delete_password(self, service, username):
+        raise RuntimeError("GatewayKeyring is read-only")
+`
+
+func setupKeyring(child *childConfig, entries map[string]map[string]string, existingPYPath string) error {
+	if len(entries) == 0 {
+		child.env = append(child.env, "PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring")
+		return nil
+	}
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(child.dir, ".gateway-keyring.json"), data, 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(child.dir, "gateway_keyring.py"), []byte(gatewayKeyringPy), 0600); err != nil {
+		return err
+	}
+	pyPath := child.dir
+	if existingPYPath != "" {
+		pyPath = child.dir + string(os.PathListSeparator) + existingPYPath
+	}
+	child.env = append(child.env,
+		"PYTHON_KEYRING_BACKEND=gateway_keyring.GatewayKeyring",
+		"PYTHONPATH="+pyPath,
+	)
+	return nil
+}
+
+func writeConfigFiles(child *childConfig, files map[string]string) error {
+	idx := 0
+	for envName, content := range files {
+		idx++
+		path := filepath.Join(child.dir, "cfg-"+string(rune('a'+(idx%26)))+".json")
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			return err
+		}
+		child.env = append(child.env, envName+"="+path)
+	}
+	return nil
 }

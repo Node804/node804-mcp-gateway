@@ -1,0 +1,30 @@
+{{define "portal"}}
+{{if .UserServers}}
+  {{range .UserServers}}
+  <section class="panel narrow">
+    <div class="panel-heading">
+      <div><h2>{{.Name}}</h2><p>MCP endpoint: <code>{{.EndpointURL}}</code></p></div>
+      <span class="badge {{if .Selected}}good{{else}}neutral{{end}}">{{if .Selected}}Enabled for you{{else}}Disabled for you{{end}}</span>
+    </div>
+    <form class="form-body" method="post" action="/my/servers/{{.ID}}/select">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="selected" value="{{if .Selected}}false{{else}}true{{end}}">
+      <button class="button {{if .Selected}}secondary{{else}}primary{{end}}">{{if .Selected}}Disable for my account{{else}}Enable for my account{{end}}</button>
+    </form>
+    {{if .PerUser}}
+    <form class="form-body" method="post" action="/my/servers/{{.ID}}/configuration">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label for="vals-{{.ID}}">Environment values</label>
+      <textarea id="vals-{{.ID}}" name="values" rows="4" spellcheck="false">{{.Config.ValuesJSON}}</textarea>
+      <label for="secs-{{.ID}}">Secret values</label>
+      <textarea id="secs-{{.ID}}" name="secrets" rows="3" spellcheck="false" autocomplete="off" placeholder='{"API_TOKEN": "enter a new value"}'></textarea>
+      {{if .Config.SecretNames}}<div class="secret-list"><span>Configured secrets</span>{{range .Config.SecretNames}}<code>{{.}} <span>••••••</span></code>{{end}}</div>{{end}}
+      <div class="form-actions"><span class="secure-note">◇ Encrypted storage</span><button class="button primary">Save my credentials</button></div>
+    </form>
+    {{end}}
+  </section>
+  {{end}}
+{{else}}
+  <div class="empty-state"><span class="empty-icon">▤</span><h3>No enabled servers for your roles.</h3><p>Ask an administrator to enable a server and grant a role assigned to your account.</p></div>
+{{end}}
+{{end}}

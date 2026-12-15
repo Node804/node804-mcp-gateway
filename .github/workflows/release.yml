@@ -1,0 +1,77 @@
+# Builds cross-platform binaries and publishes a GitHub Release for v* tags.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.5.0-beta)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Run repository checks
+        run: sh scripts/check.sh
+
+  publish:
+    name: publish release
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build release archives
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          mkdir -p dist
+          for target in "linux amd64" "linux arm64" "windows amd64"; do
+            set -- $target
+            os=$1
+            arch=$2
+            ext=""
+            if [ "$os" = "windows" ]; then ext=".exe"; fi
+            stage="dist/mcp-gateway-${TAG}-${os}-${arch}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "${stage}/mcp-gateway${ext}" ./cmd/gateway
+            cp README.md LICENSE* "$stage/" 2>/dev/null || cp README.md "$stage/"
+            if [ "$os" = "windows" ]; then
+              (cd dist && zip -qr "mcp-gateway-${TAG}-${os}-${arch}.zip" "mcp-gateway-${TAG}-${os}-${arch}")
+            else
+              tar -C dist -czf "dist/mcp-gateway-${TAG}-${os}-${arch}.tar.gz" "mcp-gateway-${TAG}-${os}-${arch}"
+            fi
+            rm -rf "$stage"
+          done
+          (cd dist && sha256sum mcp-gateway-* > SHA256SUMS)
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          flags="--generate-notes"
+          case "$TAG" in
+            *-*) flags="$flags --prerelease" ;;
+          esac
+          gh release create "$TAG" dist/* --title "$TAG" $flags

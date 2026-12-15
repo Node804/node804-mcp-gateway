@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -45,6 +46,7 @@ type Registration struct {
 type Snapshot struct {
 	Registration  Registration
 	Configuration func(owner string) (Configuration, error)
+	AllowedFor    func(subject string) bool
 }
 
 // Source supplies the servers the gateway may serve. Lookup is called on every
@@ -58,23 +60,28 @@ type Source interface {
 type CallRecord struct{ Subject, Server, Tool, Decision, Outcome string }
 
 type Options struct {
-	Store   *Store
-	Tokens  *TokenStore
-	Servers map[string]Registration
-	// Source replaces Store and Servers: registrations are read per request.
-	Source  Source
-	Audit   func(CallRecord)
-	Timeout time.Duration
+	Store        *Store
+	Tokens       *TokenStore
+	OIDC         *OIDCConfig
+	LocalJWT     *LocalJWTConfig
+	Servers      map[string]Registration
+	Source       Source
+	Audit        func(CallRecord)
+	ResolveRoles func(subject string, tokenRoles []string) []string
+	Timeout      time.Duration
 }
 type Gateway struct {
-	handler http.Handler
-	source  Source
-	tokens  *TokenStore
-	audit   func(CallRecord)
-	timeout time.Duration
-	started atomic.Int64
-	active  atomic.Int64
-	slots   chan struct{}
+	handler      http.Handler
+	source       Source
+	tokens       *TokenStore
+	oidc         atomic.Pointer[oidcVerifier]
+	localJWT     atomic.Pointer[localJWTVerifier]
+	audit        func(CallRecord)
+	resolveRoles func(subject string, tokenRoles []string) []string
+	timeout      time.Duration
+	started      atomic.Int64
+	active       atomic.Int64
+	slots        chan struct{}
 }
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9_\-]{0,63}$`)
@@ -94,26 +101,33 @@ func (f fixedSource) Lookup(server string) (Snapshot, bool) {
 }
 
 func New(o Options) (*Gateway, error) {
-	if o.Tokens == nil || o.Timeout <= 0 || o.Timeout > time.Minute {
-		return nil, errors.New("tokens and bounded timeout required")
+	if (o.Tokens == nil && o.OIDC == nil && o.LocalJWT == nil) || o.Timeout <= 0 || o.Timeout > time.Minute {
+		return nil, errors.New("tokens or oidc verifier and bounded timeout required")
 	}
-	source := o.Source
-	if source == nil {
-		if o.Store == nil {
-			return nil, errors.New("store or source required")
-		}
-		for name, reg := range o.Servers {
-			if _, err := checked(name, reg); err != nil {
-				return nil, err
-			}
-		}
-		source = fixedSource{store: o.Store, servers: o.Servers}
-	} else if o.Store != nil || o.Servers != nil {
-		return nil, errors.New("use either a source or a store with fixed servers")
+	source, err := resolveSource(o)
+	if err != nil {
+		return nil, err
 	}
-	g := &Gateway{source: source, tokens: o.Tokens, audit: o.Audit, timeout: o.Timeout, slots: make(chan struct{}, 16)}
+	g := &Gateway{source: source, tokens: o.Tokens, audit: o.Audit, resolveRoles: o.ResolveRoles, timeout: o.Timeout, slots: make(chan struct{}, 16)}
+	if o.LocalJWT != nil {
+		g.EnableLocalJWT(*o.LocalJWT)
+	}
+	if o.OIDC != nil {
+		if err := g.EnableOIDC(*o.OIDC); err != nil {
+			return nil, err
+		}
+	}
 	router := routing.New()
 	router.Get("/health", func(*web.Request) *web.Response { return web.JSON(map[string]string{"status": "spike"}) })
+	router.Handle("GET /.well-known/oauth-protected-resource", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		meta, ok := g.protectedResourceMetadata(r)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(meta)
+	}))
 	router.Handle("/mcp/{server}", g.endpoint())
 	h, err := router.Handler()
 	if err != nil {
@@ -121,6 +135,24 @@ func New(o Options) (*Gateway, error) {
 	}
 	g.handler = &web.Kernel{Handler: h, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	return g, nil
+}
+
+func resolveSource(o Options) (Source, error) {
+	if o.Source != nil {
+		if o.Store != nil || o.Servers != nil {
+			return nil, errors.New("use either a source or a store with fixed servers")
+		}
+		return o.Source, nil
+	}
+	if o.Store == nil {
+		return nil, errors.New("store or source required")
+	}
+	for name, reg := range o.Servers {
+		if _, err := checked(name, reg); err != nil {
+			return nil, err
+		}
+	}
+	return fixedSource{store: o.Store, servers: o.Servers}, nil
 }
 
 // checked validates a trusted registration and returns an independent copy.
@@ -179,16 +211,21 @@ func (g *Gateway) endpoint() http.Handler {
 	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Authentication precedes any server lookup or process start.
 		authorization := r.Header.Get("Authorization")
-		p, ok := g.tokens.authenticate(authorization)
-		if !ok || r.URL.RawQuery != "" {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="mcp-gateway"`)
-			http.Error(w, "authentication required", http.StatusUnauthorized)
+		p, authStatus := g.authenticate(r.Context(), r, authorization)
+		if authStatus != http.StatusOK || r.URL.RawQuery != "" {
+			if authStatus == http.StatusOK {
+				authStatus = http.StatusUnauthorized
+			}
+			g.writeAuthChallenge(w, r, authStatus)
 			return
+		}
+		if g.resolveRoles != nil {
+			p.Roles = g.resolveRoles(p.Subject, p.Roles)
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		name := r.PathValue("server")
 		snap, ok := g.lookup(name)
-		if !ok {
+		if !ok || (snap.AllowedFor != nil && !snap.AllowedFor(p.Subject)) {
 			// Identical for unknown, unserved and non-existent servers.
 			http.Error(w, errDenied.Error(), http.StatusForbidden)
 			return
@@ -219,7 +256,7 @@ func (g *Gateway) endpoint() http.Handler {
 					if !ok || call.Params == nil {
 						return nil, errDenied
 					}
-					return g.call(ctx, name, authorization, call.Params)
+					return g.call(ctx, r, name, authorization, call.Params)
 				}
 			})
 			return s
@@ -247,12 +284,15 @@ func (w noStore) Flush() {
 }
 func (w noStore) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func (g *Gateway) call(ctx context.Context, server, authorization string, params *mcp.CallToolParamsRaw) (*mcp.CallToolResult, error) {
+func (g *Gateway) call(ctx context.Context, r *http.Request, server, authorization string, params *mcp.CallToolParamsRaw) (*mcp.CallToolResult, error) {
 	// Recheck immediately before execution, including token expiry/revocation
 	// and the current registration and grants.
-	p, ok := g.tokens.authenticate(authorization)
-	if !ok {
+	p, authStatus := g.authenticate(ctx, r, authorization)
+	if authStatus != http.StatusOK {
 		return nil, errDenied
+	}
+	if g.resolveRoles != nil {
+		p.Roles = g.resolveRoles(p.Subject, p.Roles)
 	}
 	record := CallRecord{Subject: p.Subject, Server: server, Tool: "(unknown)", Decision: "refused", Outcome: "refused"}
 	defer func() {
@@ -261,7 +301,7 @@ func (g *Gateway) call(ctx context.Context, server, authorization string, params
 		}
 	}()
 	snap, ok := g.lookup(server)
-	if !ok {
+	if !ok || (snap.AllowedFor != nil && !snap.AllowedFor(p.Subject)) {
 		return nil, errDenied
 	}
 	i := slices.IndexFunc(snap.Registration.Tools, func(t Tool) bool { return t.Name == params.Name })

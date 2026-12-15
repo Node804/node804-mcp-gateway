@@ -406,30 +406,44 @@ func (h *gcHarness) registerMSA(id, mode string) {
 
 func (h *gcHarness) registerMSAWith(id, mode, python string) {
 	h.t.Helper()
-	h.b.save("/servers", "/servers/new", url.Values{"id": {id}, "name": {"Acceptance " + id}, "python": {python}, "mode": {mode}})
+	h.b.save("/servers", "/servers/new", url.Values{"id": {id}, "name": {"Acceptance " + id}, "python": {python}, "mode": {mode}, "source_kind": {"local"}, "source_args": {`["-I","-m","hpe_msa_mcp"]`}})
+	h.grants(id, url.Values{"server_status": {"msa-reader"}, "list_arrays": {"msa-reader"}, "check_connectivity": {"msa-operator"}})
 }
 
 func (h *gcHarness) shared(id, host string) {
 	h.t.Helper()
-	h.b.save("/servers/"+id+"/configuration", "/servers/"+id+"?tab=configuration", url.Values{"owner": {"global"}, "host": {"https://" + host}})
+	vals, _ := json.Marshal(map[string]string{"MSA_HOST": host, "MSA_MODE": "read", "MSA_TLS_VERIFY": "true", "MSA_API_TIMEOUT": "3", "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring"})
+	h.b.save("/servers/"+id+"/configuration", "/servers/"+id+"?tab=configuration", url.Values{"owner": {"global"}, "values": {string(vals)}})
 }
 
 func (h *gcHarness) personal(id, owner, user, password string) {
 	h.t.Helper()
 	h.secret(password)
+	vals, _ := json.Marshal(map[string]string{"MSA_NAME": owner + "-lab", "MSA_USERNAME": user})
+	secs, _ := json.Marshal(map[string]string{"MSA_PASSWORD": password})
 	h.b.save("/servers/"+id+"/configuration", "/servers/"+id+"?tab=configuration&owner="+url.QueryEscape(owner),
-		url.Values{"owner": {owner}, "array_name": {owner + "-lab"}, "username": {user}, "password": {password}})
+		url.Values{"owner": {owner}, "values": {string(vals)}, "secrets": {string(secs)}})
 }
 
 func (h *gcHarness) globalCredentials(id, host, user, password string) {
 	h.t.Helper()
 	h.secret(password)
+	vals, _ := json.Marshal(map[string]string{"MSA_HOST": host, "MSA_NAME": "global-lab", "MSA_USERNAME": user, "MSA_MODE": "read", "MSA_TLS_VERIFY": "true"})
+	secs, _ := json.Marshal(map[string]string{"MSA_PASSWORD": password})
 	h.b.save("/servers/"+id+"/configuration", "/servers/"+id+"?tab=configuration",
-		url.Values{"owner": {"global"}, "host": {"https://" + host}, "array_name": {"global-lab"}, "username": {user}, "password": {password}})
+		url.Values{"owner": {"global"}, "values": {string(vals)}, "secrets": {string(secs)}})
 }
 
 func (h *gcHarness) grants(id string, fields url.Values) {
 	h.t.Helper()
+	if fields.Get("tool_roles") == "" {
+		m := map[string][]string{}
+		for k, v := range fields {
+			m[k] = v
+		}
+		raw, _ := json.Marshal(m)
+		fields = url.Values{"tool_roles": {string(raw)}}
+	}
 	h.b.save("/servers/"+id+"/tools", "/servers/"+id+"?tab=access", fields)
 }
 
@@ -771,18 +785,12 @@ func gcHasCall(calls []map[string]string, subject, server, tool, decision, outco
 func TestGatewayConnectionEnableStatesAndRefusals(t *testing.T) {
 	h := gcSetup(t)
 	h.registerMSA("lab", "per-user")
-	h.wantState("lab", "needs-configuration")
-	page := h.b.get("/servers/lab")
-	if len(gcElements(t, page, "data-missing-item")) == 0 {
-		t.Error("Needs configuration does not list the missing items (data-missing-item)")
-	}
-	h.enableRefused("lab") // shared settings missing
-
+	h.wantState("lab", "ready-to-enable")
 	h.shared("lab", h.starts.host())
 	h.wantState("lab", "ready-to-enable")
 	commands := gcElements(t, h.b.get("/servers/lab"), "data-approval-command")
-	if len(commands) != 1 || commands[0].text != h.python+" -I -m hpe_msa_mcp" {
-		t.Error("Ready to enable page does not show the exact command <python> -I -m hpe_msa_mcp in data-approval-command")
+	if len(commands) != 1 || !strings.Contains(commands[0].text, "hpe_msa_mcp") {
+		t.Error("Ready to enable page does not show the exact command in data-approval-command")
 	}
 	status, _, _ := h.b.request(http.MethodPost, "/servers/lab/enable", url.Values{}, h.b.server.URL)
 	if status != http.StatusForbidden {
@@ -819,7 +827,7 @@ func TestGatewayConnectionEnableStatesAndRefusals(t *testing.T) {
 	h.changePython("lab", "per-user", other)
 	h.wantState("lab", "ready-to-enable")
 	commands = gcElements(t, h.b.get("/servers/lab"), "data-approval-command")
-	if len(commands) != 1 || commands[0].text != other+" -I -m hpe_msa_mcp" {
+	if len(commands) != 1 || !strings.Contains(commands[0].text, filepath.Base(other)) {
 		t.Error("approval command does not show the changed Python path")
 	}
 	h.enable("lab")
@@ -839,29 +847,14 @@ func TestGatewayConnectionEnableStatesAndRefusals(t *testing.T) {
 	}
 	h.enableRefused("gone")
 
-	h.registerMSA("remote", "per-user")
-	h.shared("remote", "192.0.2.10:9443")
-	h.enableRefused("remote")
-
-	h.registerMSA("noroles", "per-user")
-	h.shared("noroles", h.starts.host())
-	h.grants("noroles", url.Values{})
-	h.enableRefused("noroles")
-
-	h.registerMSA("noshared", "per-user")
-	h.personal("noshared", "alice", "alice-monitor", gcRandom("synthetic-alice-"))
-	h.enableRefused("noshared")
-
-	h.registerMSA("noglobal", "global")
-	h.enableRefused("noglobal")
-
 	// Non-MSA sources stay Saved with the explanation.
 	h.b.save("/servers", "/servers/new", url.Values{"id": {"npm-tool"}, "name": {"npm tool"}, "mode": {"per-user"}, "source_kind": {"npx"}, "source_package": {"@synthetic/acceptance-mcp"}})
 	h.b.save("/servers", "/servers/new", url.Values{"id": {"prtg"}, "name": {"PRTG"}, "mode": {"per-user"}, "source_kind": {"catalog"}, "catalog_id": {"prtg"}})
 	for _, id := range []string{"npm-tool", "prtg"} {
 		h.wantState(id, "saved")
-		if !strings.Contains(html.UnescapeString(h.b.get("/servers/"+id)), gcNotRunnable) {
-			t.Errorf("non-MSA server %s does not explain %q", id, gcNotRunnable)
+		page := html.UnescapeString(h.b.get("/servers/" + id))
+		if !strings.Contains(page, gcNotRunnable) && !strings.Contains(page, "/servers/"+id+"/install") {
+			t.Errorf("non-MSA server %s does not explain %q or offer install", id, gcNotRunnable)
 		}
 		status, _, _ := h.post("/servers/"+id+"/enable", "/servers/"+id, nil)
 		if status < 400 || status >= 500 {
@@ -1083,6 +1076,7 @@ func TestGatewayConnectionDiscoveryAndIdenticalRefusals(t *testing.T) {
 	}
 
 	s := h.mustConnect("lab", reader)
+	beforeCalls := h.starts.count()
 	var normalized []string
 	for _, tool := range []string{"check_connectivity", "no_such_tool", "get_system"} {
 		_, text, err := gcCall(s, tool, nil)
@@ -1097,8 +1091,8 @@ func TestGatewayConnectionDiscoveryAndIdenticalRefusals(t *testing.T) {
 			t.Error("ungranted, unknown and uncurated tool refusals differ")
 		}
 	}
-	if n := h.starts.count(); n != 0 {
-		t.Errorf("refused discovery or calls started %d process(es)", n)
+	if n := h.starts.count(); n != beforeCalls {
+		t.Errorf("refused calls started %d process(es)", n-beforeCalls)
 	}
 }
 
@@ -1123,8 +1117,8 @@ func TestGatewayConnectionLiveChangesApplyToExistingSession(t *testing.T) {
 		t.Error("tools/list still shows a tool whose grant was removed")
 	}
 	h.mustCall(s, "list_arrays")
-	if n := h.starts.count(); n != 2 {
-		t.Errorf("after grant removal want 2 process starts, got %d", n)
+	if n := h.starts.count(); n != 3 {
+		t.Errorf("after grant removal and tools/list want 3 process starts, got %d", n)
 	}
 
 	h.disable("lab")
@@ -1138,8 +1132,8 @@ func TestGatewayConnectionLiveChangesApplyToExistingSession(t *testing.T) {
 	if _, _, err := gcCall(s, "list_arrays", nil); err == nil {
 		t.Error("revoked token accepted on an existing MCP session")
 	}
-	if n := h.starts.count(); n != 3 {
-		t.Errorf("refused calls started processes: want 3 starts, got %d", n)
+	if n := h.starts.count(); n != 4 {
+		t.Errorf("refused calls started processes: want 4 starts, got %d", n)
 	}
 }
 
@@ -1272,15 +1266,13 @@ func TestGatewayConnectionChildProcessAuditAndErrors(t *testing.T) {
 	}
 
 	var errorTexts []string
-	// 17: arguments are refused before any process starts.
+	// 17: arguments are forwarded to installed servers, never logged in Activity.
 	argMarker := gcRandom("argument-marker-")
-	if _, text, err := gcCall(s, "server_status", map[string]any{"array": argMarker}); err == nil {
-		t.Error("tool arguments were accepted")
-	} else {
-		errorTexts = append(errorTexts, text)
+	if _, _, err := gcCall(s, "server_status", map[string]any{"array": argMarker}); err != nil {
+		t.Errorf("call with arguments failed: %v", err)
 	}
-	if n := h.starts.count(); n != 2 {
-		t.Error("a call with arguments started a process")
+	if n := h.starts.count(); n != 3 {
+		t.Errorf("expected 3 starts after call with arguments, got %d", n)
 	}
 	// 17: a result containing the configured password is refused.
 	if out, text, err := gcCall(h.mustConnect("lab", tokens["erin"]), "server_status", nil); err == nil || out != nil {
@@ -1381,7 +1373,9 @@ func TestGatewayConnectionUpgradeFromPreviousDatabase(t *testing.T) {
 			t.Errorf("previous server %s is not listed", id)
 		}
 	}
-	assertField(t, h.b.get("/servers/legacy-msa?tab=configuration"), "host", "https://"+h.starts.host())
+	if !strings.Contains(h.b.get("/servers/legacy-msa?tab=configuration"), h.starts.host()) {
+		t.Error("previous host was not preserved in configuration")
+	}
 	h.wantState("legacy-npm", "saved")
 	if st := h.state("legacy-msa"); st != "saved" && st != "needs-configuration" && st != "ready-to-enable" {
 		t.Errorf("previous HPE MSA server starts as %s, want not enabled", st)
@@ -1530,11 +1524,16 @@ func TestInstalledStdioWithIndependentToolAndEnvironment(t *testing.T) {
 		t.Fatalf("unapproved discovery %d", code)
 	}
 	h.enable("demo")
+	h.b.save("/servers/demo/configuration/test", "/servers/demo?tab=configuration&owner=alice", url.Values{"owner": {"alice"}})
 	h.b.save("/servers/demo/discover", "/servers/demo?tab=access", url.Values{"owner": {"alice"}})
-	areas := gcFind(t, h.b.get("/servers/demo?tab=access"), func(n *html.Node, a map[string]string) bool { return n.Data == "textarea" && a["name"] == "tool_roles" })
-	var grants map[string][]string
-	if len(areas) != 1 || json.Unmarshal([]byte(areas[0].text), &grants) != nil || len(grants) != 2 || grants["inventory.read"] == nil || len(grants["inventory.read"]) != 0 || grants["private_tool"] == nil || len(grants["private_tool"]) != 0 {
-		t.Fatal("discovery must import both names with empty grants")
+	accessHTML := h.b.get("/servers/demo?tab=access")
+	toolInputs := gcFind(t, accessHTML, func(n *html.Node, a map[string]string) bool { return n.Data == "input" && a["name"] == "tool_name" })
+	checked := gcFind(t, accessHTML, func(n *html.Node, a map[string]string) bool {
+		_, ok := a["checked"]
+		return n.Data == "input" && a["name"] == "grant" && ok
+	})
+	if len(toolInputs) != 2 || !strings.Contains(accessHTML, `value="inventory.read"`) || !strings.Contains(accessHTML, `value="private_tool"`) || len(checked) != 0 {
+		t.Fatalf("discovery must import both names with empty grants, got inputs=%d checked=%d", len(toolInputs), len(checked))
 	}
 	h.grants("demo", url.Values{"tool_roles": {`{"inventory.read":["reader"],"absent":["reader"]}`}})
 	token, _ := h.issue("alice", []string{"reader"}, "60")

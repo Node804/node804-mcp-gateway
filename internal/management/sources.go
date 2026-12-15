@@ -7,23 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
-
-	"github.com/Node804/mcp-gateway/internal/gateway"
 )
 
 // Catalog is a reviewed offline snapshot, not a runtime registry lookup.
-type catalogEntry struct{ ID, Name, Package, Version, Python, Repository, Description string }
-
-var catalog = []catalogEntry{
-	{"hpe-msa", "HPE MSA", "node804-hpe-msa", "0.1.0", "3.13+", "https://github.com/Node804/node804-hpe-msa", "Read-only visibility for HPE storage arrays."},
-	{"freshservice", "Freshservice", "node804-freshservice-mcp", "1.4.1", "3.11+", "https://github.com/Node804/node804-freshservice-mcp", "Permission-gated tools for Freshservice ITSM."},
-	{"panos", "PAN-OS & Panorama", "node804-panos-mcp", "0.2.0", "3.13+", "https://github.com/Node804/node804-panos-mcp", "Focused tools for Palo Alto Networks operations."},
-	{"claude-code", "Claude Code history", "node804-claude-code-mcp", "1.0.0", "3.11+", "https://github.com/Node804/node804-claude-code-mcp", "Read local Claude Code projects and session history."},
-	{"switch", "Network switches", "node804-switch", "1.5.0", "3.13+", "https://github.com/Node804/node804-switch-mcp", "Read-only fleet and interface visibility."},
-	{"prtg", "PRTG Network Monitor", "node804-prtg", "2.0.0", "3.13+", "https://github.com/Node804/node804-prtg-mcp", "Monitoring status, inventory and operational context."},
-}
+type catalogEntry struct{ ID, Name, Package, Version, Python, Repository, Description, Entrypoint, ManifestRaw string }
 
 type source struct {
 	Kind, Package, Version, URL, Ref, Entrypoint, CatalogID string
@@ -36,9 +24,12 @@ func (s source) localExecutable() bool {
 	return s.Kind == "" || s.Kind == "local" || s.Kind == installedMSASource
 }
 
-func (rec record) isMSA() bool { return rec.Source.Kind == "" || rec.Source.CatalogID == "hpe-msa" }
 func findCatalog(id string) (catalogEntry, bool) {
-	for _, c := range catalog {
+	return findCatalogInDir(strings.TrimSpace(os.Getenv("MCP_GATEWAY_CATALOG_DIR")), id)
+}
+
+func findCatalogInDir(dir, id string) (catalogEntry, bool) {
+	for _, c := range loadCatalogEntriesFromDir(dir) {
 		if c.ID == id {
 			return c, true
 		}
@@ -52,7 +43,7 @@ var exactVersion = regexp.MustCompile(`^[0-9][A-Za-z0-9.!+_-]{0,63}$`)
 var gitRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
 var imageRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$`)
 
-func parseSource(form url.Values) (source, error) {
+func parseSource(form url.Values, catalogDir string) (source, error) {
 	s := source{Kind: form.Get("source_kind"), Package: strings.TrimSpace(form.Get("source_package")), Version: strings.TrimSpace(form.Get("source_version")), URL: strings.TrimSpace(form.Get("source_url")), Ref: strings.TrimSpace(form.Get("source_ref")), Entrypoint: strings.TrimSpace(form.Get("source_entrypoint")), CatalogID: form.Get("catalog_id")}
 	bad := func(message string) (source, error) { return source{}, errors.New(message) }
 	if preset := form.Get("local_profile"); s.Kind == "local" && preset != "" {
@@ -73,13 +64,16 @@ func parseSource(form url.Values) (source, error) {
 	}
 	switch s.Kind {
 	case "catalog":
-		c, ok := findCatalog(s.CatalogID)
+		c, ok := findCatalogInDir(catalogDir, s.CatalogID)
 		if !ok {
 			return bad("Choose a server from the NODE804 catalog.")
 		}
 		s.Package = c.Package
 		s.URL = c.Repository
-		s.Entrypoint = c.Package
+		s.Entrypoint = c.Entrypoint
+		if s.Entrypoint == "" {
+			s.Entrypoint = c.Package
+		}
 		if s.Version == "" {
 			s.Version = c.Version
 		}
@@ -128,7 +122,7 @@ func parseSource(form url.Values) (source, error) {
 		if s.Entrypoint == "" {
 			s.Entrypoint = s.Package
 		}
-		for _, c := range catalog {
+		for _, c := range loadCatalogEntriesFromDir(catalogDir) {
 			if s.Kind != "npx" && s.Package == c.Package {
 				s.CatalogID = c.ID
 				s.URL = c.Repository
@@ -155,7 +149,8 @@ func parseSource(form url.Values) (source, error) {
 		if !imageRef.MatchString(s.Package) {
 			return bad("Enter a Docker image reference, preferably pinned to a digest.")
 		}
-	case installedMSASource, "local", "":
+	case "local", "":
+		s.Kind = "local"
 		s.Entrypoint = strings.TrimSpace(form.Get("python"))
 		s.CatalogID = ""
 		s.Package = ""
@@ -169,15 +164,6 @@ func parseSource(form url.Values) (source, error) {
 		info, err := os.Stat(s.Entrypoint)
 		if err != nil || !info.Mode().IsRegular() {
 			return bad("The local executable must be an existing file.")
-		}
-		if s.Kind == installedMSASource {
-			// This source identifies an already installed first-party profile;
-			// it cannot replace the isolated module launch with caller arguments.
-			args := gateway.HPEMSARegistration(s.Entrypoint, gateway.PerUser).Args
-			if len(s.Arguments) > 0 && !slices.Equal(s.Arguments, args) {
-				return bad("Installed HPE MSA uses the fixed -I -m hpe_msa_mcp arguments. Custom arguments are not supported.")
-			}
-			s.CatalogID, s.Arguments = "hpe-msa", args
 		}
 	default:
 		return bad("Choose a supported registration source.")

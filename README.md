@@ -7,11 +7,13 @@ the configuration and credentials those servers need encrypted at rest.
 Built in Go with Laravel Go and the official Go MCP SDK
 ([decision 0001](docs/decisions/0001-use-laravel-go.md)).
 
-> **Status: local development.** The management UI and the MCP endpoint bind
-> loopback only; the UI uses a local administrator password and agents use
-> local test tokens. Nothing here is a production deployment: OIDC, package
-> installation, process sandboxing and production key custody are not built
-> yet. Use synthetic data only.
+> **Status: release candidate (loopback development / reverse-proxy ready).** The
+> management UI (`127.0.0.1:8080`) and MCP/OAuth 2.1 endpoint (`127.0.0.1:8081`)
+> bind loopback only. External OIDC and the built-in OAuth 2.1 broker (PKCE,
+> DCR, JWKS, optional `MCP_GATEWAY_PUBLIC_MCP_URL` for reverse proxies) are
+> active by default, with `-dev-local-auth` for local admin password and test
+> tokens. Process sandboxing and production key custody are not built yet; use
+> synthetic data only.
 
 ## Requirements
 
@@ -41,11 +43,18 @@ key or password. Keep the key file with the database: it cannot be moved to
 another Windows account or machine, so it is not a backup method. Neither file
 is committed.
 
-To run it yourself, set `MCP_GATEWAY_KEY` (a Laravel-compatible 32-byte key,
-optionally `base64:`-encoded) and `MCP_GATEWAY_ADMIN_PASSWORD`, then
-`go run ./cmd/gateway`. Optional: `MCP_GATEWAY_DATABASE` for another database
-file, `-listen` for another UI address and `-mcp-listen` for another MCP
-address. Non-loopback addresses are refused for both.
+To run with OIDC and MCP OAuth 2.0 (default for `cmd/gateway`), set
+`MCP_GATEWAY_KEY`, `MCP_GATEWAY_OIDC_ISSUER`, `MCP_GATEWAY_OIDC_AUDIENCE`,
+`MCP_GATEWAY_OIDC_CLIENT_ID`, and `MCP_GATEWAY_OIDC_CLIENT_SECRET` (optional:
+`MCP_GATEWAY_OIDC_ADMIN_ROLE`, `MCP_GATEWAY_OIDC_ROLES_CLAIM`,
+`MCP_GATEWAY_OIDC_SCOPE`, `MCP_GATEWAY_OIDC_REDIRECT_URL`), then run
+`go run ./cmd/gateway`. For local fixture runs without an OIDC provider, pass
+`-dev-local-auth` with `MCP_GATEWAY_ADMIN_PASSWORD` (as `./scripts/start-ui.ps1`
+does); you can then configure and activate an identity provider in the UI at
+`/idp` (stored encrypted in `management.sqlite` and loaded automatically on
+subsequent restarts). Optional: `MCP_GATEWAY_DATABASE` for another database file, `-listen`
+for another UI address, and `-mcp-listen` for another MCP address. Non-loopback
+addresses are refused for both.
 
 ## What works today
 
@@ -183,12 +192,10 @@ check on Linux and Windows for every push and pull request.
 
 ## Not built yet
 
-- OIDC sign-in and MCP OAuth; persisted or self-service agent tokens.
-- Installing packages, write-specific safeguards
-  and health checks.
-- Process isolation on Linux (process groups, containers, egress limits).
+- Write-specific safeguards and durable audit retry semantics.
+- Process isolation on Linux/Windows (process groups, containers, egress limits).
 - Production key custody, rotation and backup; deployment.
-- Branch protection that requires CI, and secret/static-analysis scanning.
+- Live external IdP verification and GitHub branch protection requiring CI.
 
 These are tracked with owners in [docs/security.md](docs/security.md).
 
@@ -196,9 +203,11 @@ These are tracked with owners in [docs/security.md](docs/security.md).
 
 - [AGENTS.md](AGENTS.md): how to work on this repo (rules, layout, checks).
 - [docs/specs/](docs/specs/): agreed behavior for the
-  [management UI](docs/specs/management-ui.md) and
-  [branding and sources](docs/specs/branding-and-sources.md), and
-  [serving UI-managed servers](docs/specs/gateway-connection.md).
+  [management UI](docs/specs/management-ui.md),
+  [branding and sources](docs/specs/branding-and-sources.md),
+  [serving UI-managed servers](docs/specs/gateway-connection.md),
+  [OAuth 2.1 broker](docs/specs/gateway-oauth-broker.md), and
+  [server admin roles](docs/specs/server-admin-roles.md).
 - [docs/security.md](docs/security.md): trust boundaries and open work.
 - [docs/decisions/](docs/decisions/) and [docs/evidence/](docs/evidence/):
   accepted decisions and their evidence.
