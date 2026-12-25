@@ -212,3 +212,17 @@ These are tracked with owners in [docs/security.md](docs/security.md).
 - [docs/decisions/](docs/decisions/) and [docs/evidence/](docs/evidence/):
   accepted decisions and their evidence.
 - Spike history: [scope](docs/spike.md), [findings](docs/findings.md).
+
+## License
+
+Copyright (C) 2026 NODE804.
+
+MCP Gateway is free software, licensed under the
+[GNU Affero General Public License](LICENSE), version 3 or (at your option) any
+later version (`AGPL-3.0-or-later`). It comes with no warranty. If you modify it
+and let users interact with it over a network, section 13 requires you to offer
+those users the source of your modified version.
+
+The bundled fonts, Space Grotesk and IBM Plex Mono, remain under the SIL Open
+Font License 1.1; their license texts are in
+[internal/management/static/fonts/](internal/management/static/fonts/).
